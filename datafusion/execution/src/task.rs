@@ -8,6 +8,7 @@ use crate::{
 };
 use datafusion_common::{Result, internal_datafusion_err, plan_datafusion_err};
 use datafusion_expr::planner::ExprPlanner;
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use datafusion_expr::{AggregateUDF, HigherOrderUDF, ScalarUDF, WindowUDF};
 use std::collections::HashSet;
 use std::{collections::HashMap, sync::Arc};
@@ -53,6 +54,8 @@ pub struct TaskContext {
     window_functions: HashMap<String, Arc<WindowUDF>>,
     /// Runtime environment associated with this task context
     runtime: Arc<RuntimeEnv>,
+    /// Per-execution state shared by the operators and expressions of one run
+    run_state: Arc<RunState>,
 }
 
 impl Default for TaskContext {
@@ -69,6 +72,7 @@ impl Default for TaskContext {
             aggregate_functions: HashMap::new(),
             window_functions: HashMap::new(),
             runtime,
+            run_state: Arc::new(RunState::new()),
         }
     }
 }
@@ -99,7 +103,27 @@ impl TaskContext {
             aggregate_functions,
             window_functions,
             runtime,
+            run_state: Arc::new(RunState::new()),
         }
+    }
+
+    /// Return the per-execution [`RunState`]
+    pub fn run_state(&self) -> &Arc<RunState> {
+        &self.run_state
+    }
+
+    /// Return an [`EvaluateCtx`] that exposes this task's [`RunState`] to
+    /// [`PhysicalExpr::evaluate`].
+    ///
+    /// [`PhysicalExpr::evaluate`]: datafusion_physical_expr_common::physical_expr::PhysicalExpr::evaluate
+    pub fn evaluate_ctx(&self) -> EvaluateCtx {
+        EvaluateCtx::new().with_run_state(Arc::clone(&self.run_state))
+    }
+
+    /// Replace the per-execution [`RunState`]
+    pub fn with_run_state(mut self, run_state: Arc<RunState>) -> Self {
+        self.run_state = run_state;
+        self
     }
 
     /// Return the SessionConfig associated with this [TaskContext]
