@@ -30,6 +30,71 @@ use datafusion_expr_common::statistics::Distribution;
 
 use itertools::izip;
 
+/// Shared implementation of [`PhysicalExpr::evaluate_selection`]: filters
+/// `batch` by `selection`, calls `evaluate` on the filtered rows and scatters
+/// the result back to the original row positions.
+fn evaluate_selection_with<E: PhysicalExpr + ?Sized>(
+    expr: &E,
+    batch: &RecordBatch,
+    selection: &BooleanArray,
+    evaluate: impl FnOnce(&RecordBatch) -> Result<ColumnarValue>,
+) -> Result<ColumnarValue> {
+    let row_count = batch.num_rows();
+    if row_count != selection.len() {
+        return exec_err!(
+            "Selection array length does not match batch row count: {} != {row_count}",
+            selection.len()
+        );
+    }
+
+    // First, check if we can avoid filtering altogether.
+    if selection.null_count() == 0 && !selection.has_false() {
+        // All values from the `selection` filter are true and match the input batch.
+        // No need to perform any filtering.
+        return evaluate(batch);
+    }
+
+    // Next, prepare the result array for each 'true' row in the selection vector.
+    let filtered_result = if !selection.has_true() {
+        // Do not call `evaluate` when the selection is empty.
+        // `evaluate_selection` is used to conditionally evaluate expressions.
+        // When the expression in question is fallible, evaluating it with an empty
+        // record batch may trigger a runtime error (e.g. division by zero).
+        //
+        // Instead, create an empty array matching the expected return type.
+        let datatype = expr.data_type(batch.schema_ref().as_ref())?;
+        ColumnarValue::Array(new_empty_array(&datatype))
+    } else {
+        // If we reach this point, there's no other option than to filter the batch.
+        // This is a fairly costly operation since it requires creating partial copies
+        // (worst case of length `row_count - 1`) of all the arrays in the record batch.
+        // The resulting `filtered_batch` will contain one row per true in `selection`.
+        let filtered_batch = filter_record_batch(batch, selection)?;
+        evaluate(&filtered_batch)?
+    };
+
+    // Finally, scatter the filtered result array so that the indices match the input rows again.
+    match &filtered_result {
+        ColumnarValue::Array(a) => {
+            scatter(selection, a.as_ref()).map(ColumnarValue::Array)
+        }
+        ColumnarValue::Scalar(ScalarValue::Boolean(value)) => {
+            // When the scalar is true or false, skip the scatter process
+            if let Some(v) = value {
+                if *v {
+                    Ok(ColumnarValue::from(Arc::new(selection.clone()) as ArrayRef))
+                } else {
+                    Ok(filtered_result)
+                }
+            } else {
+                let array = BooleanArray::from(vec![None; row_count]);
+                scatter(selection, &array).map(ColumnarValue::Array)
+            }
+        }
+        ColumnarValue::Scalar(_) => Ok(filtered_result),
+    }
+}
+
 /// Shared [`PhysicalExpr`].
 pub type PhysicalExprRef = Arc<dyn PhysicalExpr>;
 
@@ -110,60 +175,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         batch: &RecordBatch,
         selection: &BooleanArray,
     ) -> Result<ColumnarValue> {
-        let row_count = batch.num_rows();
-        if row_count != selection.len() {
-            return exec_err!(
-                "Selection array length does not match batch row count: {} != {row_count}",
-                selection.len()
-            );
-        }
-
-        // First, check if we can avoid filtering altogether.
-        if selection.null_count() == 0 && !selection.has_false() {
-            // All values from the `selection` filter are true and match the input batch.
-            // No need to perform any filtering.
-            return self.evaluate(batch);
-        }
-
-        // Next, prepare the result array for each 'true' row in the selection vector.
-        let filtered_result = if !selection.has_true() {
-            // Do not call `evaluate` when the selection is empty.
-            // `evaluate_selection` is used to conditionally evaluate expressions.
-            // When the expression in question is fallible, evaluating it with an empty
-            // record batch may trigger a runtime error (e.g. division by zero).
-            //
-            // Instead, create an empty array matching the expected return type.
-            let datatype = self.data_type(batch.schema_ref().as_ref())?;
-            ColumnarValue::Array(new_empty_array(&datatype))
-        } else {
-            // If we reach this point, there's no other option than to filter the batch.
-            // This is a fairly costly operation since it requires creating partial copies
-            // (worst case of length `row_count - 1`) of all the arrays in the record batch.
-            // The resulting `filtered_batch` will contain one row per true in `selection`.
-            let filtered_batch = filter_record_batch(batch, selection)?;
-            self.evaluate(&filtered_batch)?
-        };
-
-        // Finally, scatter the filtered result array so that the indices match the input rows again.
-        match &filtered_result {
-            ColumnarValue::Array(a) => {
-                scatter(selection, a.as_ref()).map(ColumnarValue::Array)
-            }
-            ColumnarValue::Scalar(ScalarValue::Boolean(value)) => {
-                // When the scalar is true or false, skip the scatter process
-                if let Some(v) = value {
-                    if *v {
-                        Ok(ColumnarValue::from(Arc::new(selection.clone()) as ArrayRef))
-                    } else {
-                        Ok(filtered_result)
-                    }
-                } else {
-                    let array = BooleanArray::from(vec![None; row_count]);
-                    scatter(selection, &array).map(ColumnarValue::Array)
-                }
-            }
-            ColumnarValue::Scalar(_) => Ok(filtered_result),
-        }
+        evaluate_selection_with(self, batch, selection, |b| self.evaluate(b))
     }
 
     /// Get a list of child PhysicalExpr that provide the input for this expr.
