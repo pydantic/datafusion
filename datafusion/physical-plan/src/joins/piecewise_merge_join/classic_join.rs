@@ -22,6 +22,7 @@ use datafusion_execution::{RecordBatchStream, SendableRecordBatchStream};
 use datafusion_expr::{ColumnarValue, JoinType, Operator};
 use datafusion_physical_expr::PhysicalExprRef;
 use datafusion_physical_expr_common::datum::apply_cmp;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use futures::{Stream, StreamExt};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -244,7 +245,7 @@ impl ClassicPWMJStream {
                 // Evaluate the streamed physical expression on the stream batch
                 let stream_values: ArrayRef = self
                     .on_streamed
-                    .evaluate(&batch)?
+                    .evaluate(&batch, EvaluateCtx::empty())?
                     .into_array(batch.num_rows())?;
 
                 self.join_metrics.input_batches.add(1);

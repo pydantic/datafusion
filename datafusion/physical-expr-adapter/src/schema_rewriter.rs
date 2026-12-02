@@ -961,6 +961,7 @@ mod tests {
     use datafusion_common::assert_contains;
     use datafusion_expr::Operator;
     use datafusion_physical_expr::expressions::{self, Column, Literal, col};
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
     fn assert_cast_expr(expr: &Arc<dyn PhysicalExpr>) -> &CastExpr {
         expr.downcast_ref::<CastExpr>().expect("Expected CastExpr")
@@ -1413,7 +1414,7 @@ mod tests {
         let arrays = expr
             .iter()
             .map(|expr| {
-                expr.evaluate(batch)
+                expr.evaluate(batch, EvaluateCtx::empty())
                     .and_then(|v| v.into_array(batch.num_rows()))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1930,7 +1931,9 @@ mod tests {
             let adapter = DefaultPhysicalExprAdapterFactory
                 .create(Arc::clone(&logical_schema), physical_schema)?;
             let rewritten = adapter.rewrite(get_field_expr(&logical_schema, "s", "x"))?;
-            let actual = rewritten.evaluate(&batch)?.into_array(1)?;
+            let actual = rewritten
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(1)?;
             assert_eq!(actual.to_data(), expected.to_data(), "{label}");
         }
         Ok(())
@@ -2032,13 +2035,19 @@ mod tests {
                 &logical_schema,
                 Arc::new(datafusion_common::config::ConfigOptions::default()),
             )?) as Arc<dyn PhysicalExpr>;
-            let original_error = expr.evaluate(&batch).unwrap_err().to_string();
+            let original_error = expr
+                .evaluate(&batch, EvaluateCtx::empty())
+                .unwrap_err()
+                .to_string();
             assert_contains!(original_error, "While casting struct field 'y'");
 
             let adapter = DefaultPhysicalExprAdapterFactory
                 .create(logical_schema, physical_schema)?;
             let rewritten = adapter.rewrite(expr)?;
-            let error = rewritten.evaluate(&batch).unwrap_err().to_string();
+            let error = rewritten
+                .evaluate(&batch, EvaluateCtx::empty())
+                .unwrap_err()
+                .to_string();
             assert_contains!(error, "While casting struct field 'y'");
         }
         Ok(())
@@ -2177,11 +2186,15 @@ mod tests {
                 whole_struct_cast,
                 Arc::new(Literal::new(ScalarValue::from("x"))),
             ])?;
-            let expected = original.evaluate(&batch)?.into_array(batch.num_rows())?;
+            let expected = original
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(batch.num_rows())?;
             assert_eq!(expected.null_count(), batch.num_rows());
 
             let rewritten = adapter.rewrite(expr)?;
-            let result = rewritten.evaluate(&batch)?.into_array(batch.num_rows())?;
+            let result = rewritten
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(batch.num_rows())?;
             assert_eq!(result.to_data(), expected.to_data());
         }
         Ok(())
@@ -2301,7 +2314,9 @@ mod tests {
                 .create(logical_schema, Arc::clone(&physical_schema))?;
             let rewritten = adapter.rewrite(expr)?;
             assert_eq!(rewritten.return_field(&physical_schema)?, expected_field);
-            let values = rewritten.evaluate(&batch)?.into_array(1)?;
+            let values = rewritten
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(1)?;
             assert_eq!(
                 ScalarValue::try_from_array(&values, 0)?,
                 expected,

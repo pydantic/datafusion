@@ -9,6 +9,7 @@
 //! reference that every other combination of state producer and merger must
 //! match.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -466,7 +467,10 @@ impl Input {
             .expressions()
             .iter()
             .chain(expr.order_bys().iter().map(|s| &s.expr))
-            .map(|e| e.evaluate(&batch)?.into_array(num_rows))
+            .map(|e| {
+                e.evaluate(&batch, EvaluateCtx::empty())?
+                    .into_array(num_rows)
+            })
             .collect::<Result<Vec<_>>>()?;
 
         Ok(Self {

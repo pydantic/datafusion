@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -140,8 +141,8 @@ impl PhysicalExpr for TryCastExpr {
         Ok(true)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let value = self.expr.evaluate(batch)?;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        let value = self.expr.evaluate(batch, ctx)?;
         let options = CastOptions {
             safe: true,
             format_options: DEFAULT_FORMAT_OPTIONS,
@@ -398,7 +399,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 
@@ -449,7 +450,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 

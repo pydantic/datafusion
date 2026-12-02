@@ -4,6 +4,7 @@
 
 //! Hash computation and hash table lookup expressions for dynamic filtering
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::{fmt::Display, hash::Hash, ops::Range, sync::Arc};
 
 use arrow::{
@@ -166,7 +167,7 @@ impl PhysicalExpr for HashExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, _ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         let num_rows = batch.num_rows();
 
         // Evaluate columns
@@ -616,7 +617,7 @@ impl PhysicalExpr for HashTableLookupExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, _ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         // Evaluate columns
         let join_keys = evaluate_columns(&self.on_columns, batch)?;
 
@@ -701,7 +702,10 @@ fn evaluate_columns(
     let num_rows = batch.num_rows();
     columns
         .iter()
-        .map(|c| c.evaluate(batch)?.into_array(num_rows))
+        .map(|c| {
+            c.evaluate(batch, EvaluateCtx::empty())?
+                .into_array(num_rows)
+        })
         .collect()
 }
 
@@ -1181,7 +1185,9 @@ mod tests {
             true,
         )]));
         let batch = RecordBatch::try_new(schema, vec![Arc::clone(probe)])?;
-        let matched = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let matched = expr
+            .evaluate(&batch, EvaluateCtx::empty())?
+            .into_array(batch.num_rows())?;
         Ok(matched.as_boolean().clone())
     }
 

@@ -73,6 +73,7 @@
 //!
 //! [`PiecewiseMergeJoinExec`]: super::PiecewiseMergeJoinExec
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -233,7 +234,7 @@ impl ExistencePWMJStream {
             Some(Ok(batch)) => {
                 let stream_values: ArrayRef = self
                     .on_streamed
-                    .evaluate(&batch)?
+                    .evaluate(&batch, EvaluateCtx::empty())?
                     .into_array(batch.num_rows())?;
 
                 self.join_metrics.input_batches.add(1);

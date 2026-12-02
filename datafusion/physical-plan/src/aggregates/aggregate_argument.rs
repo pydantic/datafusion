@@ -4,6 +4,7 @@
 
 //! Evaluation of aggregate function arguments against input batches.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -94,7 +95,7 @@ impl AggregateArgument {
             Some(literal) => literal.array_of_size(batch.num_rows()),
             None => self
                 .expr
-                .evaluate(batch)?
+                .evaluate(batch, EvaluateCtx::empty())?
                 .into_array_of_size(batch.num_rows()),
         }
     }
@@ -199,8 +200,9 @@ impl AggregateFilter {
     pub(in crate::aggregates) fn evaluate(
         &self,
         batch: &RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<AggregateSelection> {
-        let selection = match self.predicate.evaluate(batch)? {
+        let selection = match self.predicate.evaluate(batch, ctx)? {
             ColumnarValue::Scalar(ScalarValue::Boolean(Some(true))) => {
                 return Ok(AggregateSelection::All);
             }

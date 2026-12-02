@@ -26,6 +26,7 @@ use datafusion_execution::TaskContext;
 use datafusion_expr::Operator;
 use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::expressions::{BinaryExpr, lit};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use futures::stream::BoxStream;
 use itertools::Itertools;
 use std::borrow::Cow;
@@ -523,7 +524,7 @@ fn aggregate_batch(
             let values = aggregate_argument_metrics.time(index, || {
                 let batch = match filter {
                     Some(filter) => {
-                        let selection = filter.evaluate(batch)?;
+                        let selection = filter.evaluate(batch, EvaluateCtx::empty())?;
                         filter.selected_batch(batch, &selection)?
                     }
                     None => Some(Cow::Borrowed(batch)),

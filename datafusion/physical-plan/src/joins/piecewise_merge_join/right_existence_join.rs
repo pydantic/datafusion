@@ -85,6 +85,7 @@
 //!
 //! [`PiecewiseMergeJoinExec`]: super::PiecewiseMergeJoinExec
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 use std::task::{Poll, ready};
 
@@ -281,7 +282,7 @@ impl RightExistencePWMJStream {
 
         let stream_values = ColumnarValue::Array(
             self.on_streamed
-                .evaluate(batch)?
+                .evaluate(batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())?,
         );
 

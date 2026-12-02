@@ -106,6 +106,7 @@
 //! O(inner_group × outer_group) per key, but with much lower constant
 //! factor than the pair-materialization approach.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -145,7 +146,7 @@ fn evaluate_join_keys(
     on.iter()
         .map(|expr| {
             let num_rows = batch.num_rows();
-            let val = expr.evaluate(batch)?;
+            let val = expr.evaluate(batch, EvaluateCtx::empty())?;
             val.into_array(num_rows)
         })
         .collect()
@@ -1395,7 +1396,7 @@ fn evaluate_filter_for_inner_row(
     )?;
     let result = filter
         .expression()
-        .evaluate(&filter_batch)?
+        .evaluate(&filter_batch, EvaluateCtx::empty())?
         .into_array(num_outer_rows)?;
     let bool_arr = result
         .as_any()

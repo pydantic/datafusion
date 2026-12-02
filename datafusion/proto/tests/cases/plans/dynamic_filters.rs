@@ -45,6 +45,7 @@ use datafusion_common::{NullEquality, Result, internal_datafusion_err, internal_
 use datafusion_datasource::file::FileSource;
 use datafusion_expr::ColumnarValue;
 use datafusion_physical_expr::utils::reassign_expr_columns;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::proto_decode::PhysicalExprDecodeCtx;
 use datafusion_physical_expr_common::physical_expr::proto_encode::PhysicalExprEncodeCtx;
 use datafusion_proto::bytes::{
@@ -967,7 +968,11 @@ impl PhysicalExpr for WrapperExpr {
     fn nullable(&self, input_schema: &Schema) -> Result<bool> {
         self.inner.nullable(input_schema)
     }
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         internal_err!("WrapperExpr is not executable in this test")
     }
     fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {

@@ -4,6 +4,7 @@
 
 //! Constant expression evaluation for the physical expression simplifier
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 use arrow::array::new_null_array;
@@ -45,7 +46,7 @@ pub fn simplify_const_expr(
     }
 
     // Evaluate the expression
-    match expr.evaluate(batch) {
+    match expr.evaluate(batch, EvaluateCtx::empty()) {
         Ok(ColumnarValue::Scalar(scalar)) => {
             Ok(Transformed::yes(Arc::new(Literal::new(scalar))))
         }
@@ -119,7 +120,7 @@ pub(crate) fn simplify_const_expr_immediate(
     }
 
     // Evaluate the expression
-    match expr.evaluate(batch) {
+    match expr.evaluate(batch, EvaluateCtx::empty()) {
         Ok(ColumnarValue::Scalar(scalar)) => {
             Ok(Transformed::yes(Arc::new(Literal::new(scalar))))
         }

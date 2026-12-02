@@ -19,6 +19,7 @@
 //! without encoding preservation pays, since coercion casts the dictionary
 //! away before the call.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cell::Cell;
 use std::hint::black_box;
 use std::sync::Arc;
@@ -261,7 +262,11 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                         b.iter(|| {
                             cursor.set((cursor.get() + 1) % batches.len());
                             black_box(
-                                expr.evaluate(black_box(&batches[cursor.get()])).unwrap(),
+                                expr.evaluate(
+                                    black_box(&batches[cursor.get()]),
+                                    EvaluateCtx::empty(),
+                                )
+                                .unwrap(),
                             )
                         })
                     },
@@ -273,7 +278,7 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                 let (schema, batches) = chunk(distinct, 8, *binary);
                 let expr = expr_over(Arc::clone(udf), &schema, *binary);
                 for batch in &batches {
-                    expr.evaluate(batch).unwrap();
+                    expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
                 }
                 let cursor = Cell::new(0usize);
                 group.bench_with_input(
@@ -283,7 +288,11 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                         b.iter(|| {
                             cursor.set((cursor.get() + 1) % batches.len());
                             black_box(
-                                expr.evaluate(black_box(&batches[cursor.get()])).unwrap(),
+                                expr.evaluate(
+                                    black_box(&batches[cursor.get()]),
+                                    EvaluateCtx::empty(),
+                                )
+                                .unwrap(),
                             )
                         })
                     },
@@ -298,7 +307,14 @@ fn benchmark_expression_layer(c: &mut Criterion) {
             group.bench_with_input(
                 BenchmarkId::new("flat", distinct),
                 &batch,
-                |b, batch| b.iter(|| black_box(expr.evaluate(black_box(batch)).unwrap())),
+                |b, batch| {
+                    b.iter(|| {
+                        black_box(
+                            expr.evaluate(black_box(batch), EvaluateCtx::empty())
+                                .unwrap(),
+                        )
+                    })
+                },
             );
         }
 
@@ -337,7 +353,11 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                     b.iter(|| {
                         cursor.set((cursor.get() + 1) % batches.len());
                         black_box(
-                            expr.evaluate(black_box(&batches[cursor.get()])).unwrap(),
+                            expr.evaluate(
+                                black_box(&batches[cursor.get()]),
+                                EvaluateCtx::empty(),
+                            )
+                            .unwrap(),
                         )
                     })
                 },

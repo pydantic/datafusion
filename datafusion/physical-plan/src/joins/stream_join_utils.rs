@@ -5,6 +5,7 @@
 //! This file contains common subroutines for symmetric hash join
 //! related functionality, used both in join calculations and optimization rules.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
@@ -547,7 +548,7 @@ pub fn update_filter_expr_interval(
     let array = sorted_expr
         .origin_sorted_expr()
         .expr
-        .evaluate(batch)?
+        .evaluate(batch, EvaluateCtx::empty())?
         .into_array(1)?;
     // Convert the array to a ScalarValue:
     let value = ScalarValue::try_from_array(&array, 0)?;

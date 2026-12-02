@@ -4,6 +4,7 @@
 
 //! [`MemTable`] for querying `Vec<RecordBatch>` by DataFusion.
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::future::ready;
@@ -452,7 +453,7 @@ fn evaluate_predicates(
     let mut combined_mask: Option<BooleanArray> = None;
 
     for predicate in predicates {
-        let result = predicate.evaluate(batch)?;
+        let result = predicate.evaluate(batch, EvaluateCtx::empty())?;
         let array = result.into_array(batch.num_rows())?;
         let bool_array = array
             .as_any()
@@ -921,8 +922,11 @@ async fn update_rows(
                         // which keeps an error such as a divide by zero away from
                         // the rows the statement does not touch. It returns NULL
                         // for the other rows, and `zip` puts the originals back.
-                        let new_values =
-                            set_expr.evaluate_selection(batch, &update_mask)?;
+                        let new_values = set_expr.evaluate_selection(
+                            batch,
+                            &update_mask,
+                            EvaluateCtx::empty(),
+                        )?;
                         let new_array = new_values.into_array(batch.num_rows())?;
 
                         // Convert to &dyn Array, which implements Datum

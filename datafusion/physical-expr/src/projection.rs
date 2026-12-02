@@ -4,6 +4,7 @@
 
 //! [`ProjectionExpr`] and [`ProjectionExprs`] for representing projections.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -1136,6 +1137,7 @@ impl Projector {
         let arrays = evaluate_expressions_to_arrays_with_metrics(
             self.projection.exprs.iter().map(|p| &p.expr),
             batch,
+            EvaluateCtx::empty(),
             self.expression_metrics.as_ref(),
         )?;
 
@@ -2498,7 +2500,7 @@ pub(crate) mod tests {
         )
         .expect("valid input batch");
         let actual = expr
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .expect("cast succeeds")
             .into_array(3)
             .expect("array result");

@@ -16,6 +16,7 @@
 //! This module also has a set of coercion rules to improve user experience: if an argument i32 is passed
 //! to a function that supports f64, it is coerced to f64.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{self, Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -280,7 +281,7 @@ fn sorted_config_entries(config_options: &ConfigOptions) -> Vec<ConfigEntry> {
 }
 
 impl PhysicalExpr for HigherOrderFunctionExpr {
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         let mut arg_fields = Vec::with_capacity(self.args.len());
         let mut fields = Vec::with_capacity(self.args.len());
         for (arg, slot) in self.args.iter().zip(&self.slots) {
@@ -344,7 +345,7 @@ impl PhysicalExpr for HigherOrderFunctionExpr {
                     )))
                 }
                 ArgSlot::Value => {
-                    let value = arg.evaluate(batch)?;
+                    let value = arg.evaluate(batch, ctx)?;
 
                     let value = if self.fun.clear_null_values()
                         && matches!(
@@ -653,6 +654,7 @@ mod tests {
                     &RecordBatchOptions::new().with_row_count(Some(0)),
                 )
                 .unwrap(),
+                EvaluateCtx::empty(),
             )
             .unwrap();
 
@@ -691,6 +693,7 @@ mod tests {
                     &RecordBatchOptions::new().with_row_count(Some(0)),
                 )
                 .unwrap(),
+                EvaluateCtx::empty(),
             )
             .unwrap_err();
 
@@ -764,7 +767,9 @@ mod tests {
         )
         .unwrap();
 
-        let result = physical_expr.evaluate(&batch).unwrap();
+        let result = physical_expr
+            .evaluate(&batch, EvaluateCtx::empty())
+            .unwrap();
         let ColumnarValue::Array(result) = result else {
             unreachable!()
         };

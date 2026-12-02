@@ -15,6 +15,7 @@ use arrow::row::{RowConverter, Rows, SortField};
 use arrow_ord::sort::lexsort_to_indices;
 use datafusion_common::{Result, internal_datafusion_err};
 use datafusion_execution::memory_pool::MemoryReservation;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::sort_expr::LexOrdering;
 use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 use futures::stream::{Fuse, StreamExt};
@@ -207,7 +208,11 @@ impl RowCursorStream {
         batch: &RecordBatch,
         stream_idx: usize,
     ) -> Result<RowValues> {
-        let cols = evaluate_expressions_to_arrays(&self.column_expressions, batch)?;
+        let cols = evaluate_expressions_to_arrays(
+            &self.column_expressions,
+            batch,
+            EvaluateCtx::empty(),
+        )?;
 
         // At this point, ownership should of this Rows should be unique
         let mut rows = self.rows.take_next(stream_idx, &self.converter)?;
@@ -290,7 +295,7 @@ impl<T: CursorArray> FieldCursorStream<T> {
     }
 
     fn convert_batch(&mut self, batch: &RecordBatch) -> Result<ArrayValues<T::Values>> {
-        let value = self.sort.expr.evaluate(batch)?;
+        let value = self.sort.expr.evaluate(batch, EvaluateCtx::empty())?;
         let array = value.into_array(batch.num_rows())?;
         let size_in_mem = array.get_buffer_memory_size();
         let array = array.as_any().downcast_ref::<T>().expect("field values");
@@ -418,7 +423,9 @@ impl Iterator for IncrementalSortIterator {
                 let sort_columns = match self
                     .expressions
                     .iter()
-                    .map(|expr| expr.evaluate_to_sort_column(&self.batch))
+                    .map(|expr| {
+                        expr.evaluate_to_sort_column(&self.batch, EvaluateCtx::empty())
+                    })
                     .collect::<Result<Vec<_>>>()
                 {
                     Ok(cols) => cols,

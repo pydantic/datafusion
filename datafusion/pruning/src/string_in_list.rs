@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{self, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -151,10 +152,20 @@ macro_rules! define_byte_in_list_expr {
                 Ok(true)
             }
 
-            fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+            fn evaluate(
+                &self,
+                batch: &RecordBatch,
+                ctx: &EvaluateCtx,
+            ) -> Result<ColumnarValue> {
                 // Normalize byte arrays and dictionary-encoded statistics to a view.
-                let min = self.min.evaluate(batch)?.into_array(batch.num_rows())?;
-                let max = self.max.evaluate(batch)?.into_array(batch.num_rows())?;
+                let min = self
+                    .min
+                    .evaluate(batch, ctx)?
+                    .into_array(batch.num_rows())?;
+                let max = self
+                    .max
+                    .evaluate(batch, ctx)?
+                    .into_array(batch.num_rows())?;
                 // A short slice can retain a buffer too large for view arrays' u32
                 // offsets. Avoid a panic in the cast and keep pruning conservative.
                 if $has_oversized_buffer(min.as_ref(), u32::MAX as usize)

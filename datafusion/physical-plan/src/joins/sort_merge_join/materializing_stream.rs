@@ -9,6 +9,7 @@
 //! *streamed* side and the *buffered* side), compares join keys, and
 //! produces joined `RecordBatch`es.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt::Debug;
@@ -2450,7 +2451,10 @@ fn evaluate_join_filter(
     // A filter that reads no columns (e.g. a bound parameter or a volatile
     // function) still has to be evaluated, so the batch carries its row count.
     let batch = new_batch(schema, columns, num_rows)?;
-    let result = filter.expression().evaluate(&batch)?.into_array(num_rows)?;
+    let result = filter
+        .expression()
+        .evaluate(&batch, EvaluateCtx::empty())?
+        .into_array(num_rows)?;
     Ok(boolean_mask_from_filter(as_boolean_array(&result)?))
 }
 
@@ -2542,6 +2546,9 @@ fn join_arrays(
     let num_rows = batch.num_rows();
     on_column
         .iter()
-        .map(|c| c.evaluate(batch)?.into_array(num_rows))
+        .map(|c| {
+            c.evaluate(batch, EvaluateCtx::empty())?
+                .into_array(num_rows)
+        })
         .collect()
 }

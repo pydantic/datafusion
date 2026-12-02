@@ -4,6 +4,7 @@
 
 //! Utility functions leveraged by the query optimizer rules
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::analyzer::type_coercion::TypeCoercionRewriter;
@@ -295,7 +296,7 @@ fn evaluate_expr_with_null_column<'a>(
         &execution_props,
         &PhysicalPlanningContext::default(),
     )?
-    .evaluate(&input_batch)
+    .evaluate(&input_batch, EvaluateCtx::empty())
 }
 
 /// No session timezone is threaded in here on purpose. This runs over a plan the

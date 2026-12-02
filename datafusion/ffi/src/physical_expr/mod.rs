@@ -6,6 +6,7 @@ pub(crate) mod metrics;
 pub(crate) mod partitioning;
 pub(crate) mod sort;
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::ffi::c_void;
 use std::fmt::{Display, Formatter};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -183,7 +184,7 @@ unsafe extern "C" fn evaluate_fn_wrapper(
     let batch = sresult_return!(wrapped_array_to_record_batch(batch));
     sresult!(
         expr.inner()
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .and_then(FFI_ColumnarValue::try_from)
     )
 }
@@ -216,7 +217,7 @@ unsafe extern "C" fn evaluate_selection_fn_wrapper(
     );
     sresult!(
         expr.inner()
-            .evaluate_selection(&batch, selection)
+            .evaluate_selection(&batch, selection, EvaluateCtx::empty())
             .and_then(FFI_ColumnarValue::try_from)
     )
 }
@@ -557,7 +558,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         }
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, _ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         unsafe {
             let batch = df_result!(record_batch_to_wrapped_array(batch.clone()))?;
             df_result!((self.expr.evaluate)(&self.expr, batch))
@@ -577,6 +578,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         &self,
         batch: &RecordBatch,
         selection: &BooleanArray,
+        _ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         unsafe {
             let batch = df_result!(record_batch_to_wrapped_array(batch.clone()))?;
@@ -755,6 +757,7 @@ impl Display for ForeignPhysicalExpr {
 
 #[cfg(test)]
 mod tests {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Arc;
 
@@ -827,8 +830,14 @@ mod tests {
         let rb = test_record_batch();
 
         assert_eq!(
-            original.evaluate(&rb)?.to_array(3)?.as_ref(),
-            foreign_expr.evaluate(&rb)?.to_array(3)?.as_ref()
+            original
+                .evaluate(&rb, EvaluateCtx::empty())?
+                .to_array(3)?
+                .as_ref(),
+            foreign_expr
+                .evaluate(&rb, EvaluateCtx::empty())?
+                .to_array(3)?
+                .as_ref()
         );
 
         Ok(())
@@ -842,11 +851,11 @@ mod tests {
 
         assert_eq!(
             original
-                .evaluate_selection(&rb, &selection)?
+                .evaluate_selection(&rb, &selection, EvaluateCtx::empty())?
                 .to_array(3)?
                 .as_ref(),
             foreign_expr
-                .evaluate_selection(&rb, &selection)?
+                .evaluate_selection(&rb, &selection, EvaluateCtx::empty())?
                 .to_array(3)?
                 .as_ref()
         );

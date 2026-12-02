@@ -20,6 +20,7 @@ use arrow::util::pretty::print_batches;
 use datafusion_common::Result;
 use datafusion_execution::{TaskContext, async_try_stream};
 use datafusion_physical_expr::PhysicalExpr;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::metrics::RecordOutput;
 use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 use futures::StreamExt;
@@ -213,7 +214,11 @@ impl GroupedTopKAggregateStream {
                                 .enumerate()
                                 .map(|(idx, expr)| {
                                     self.aggregate_argument_metrics.time(idx, || {
-                                        evaluate_expressions_to_arrays(expr, &batch)
+                                        evaluate_expressions_to_arrays(
+                                            expr,
+                                            &batch,
+                                            EvaluateCtx::empty(),
+                                        )
                                     })
                                 })
                                 .collect::<Result<Vec<_>>>()

@@ -6,6 +6,7 @@
 //! It will do in-memory sorting if it has enough memory budget
 //! but spills to disk if needed.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::fmt::{Debug, Formatter};
 use std::future::Future;
@@ -1394,7 +1395,7 @@ pub fn sort_batch(
 ) -> Result<RecordBatch> {
     let sort_columns = expressions
         .iter()
-        .map(|expr| expr.evaluate_to_sort_column(batch))
+        .map(|expr| expr.evaluate_to_sort_column(batch, EvaluateCtx::empty()))
         .collect::<Result<Vec<_>>>()?;
 
     let indices = lexsort_to_indices(&sort_columns, fetch)?;

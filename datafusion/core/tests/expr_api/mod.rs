@@ -19,6 +19,7 @@ use datafusion_functions_aggregate::first_last::first_value_udaf;
 use datafusion_functions_aggregate::sum::sum_udaf;
 use datafusion_functions_nested::expr_ext::{IndexAccessor, SliceAccessor};
 use datafusion_optimizer::simplify_expressions::ExprSimplifier;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 /// Tests of using and evaluating `Expr`s outside the context of a LogicalPlan
 use std::sync::{Arc, LazyLock};
 
@@ -316,7 +317,9 @@ fn test_create_physical_expr_nvl2() {
 
     let expect_err = |expr| {
         let physical_expr = ctx.create_physical_expr(expr, &df_schema).unwrap();
-        let err = physical_expr.evaluate(batch).unwrap_err();
+        let err = physical_expr
+            .evaluate(batch, EvaluateCtx::empty())
+            .unwrap_err();
         assert!(
             err.to_string()
                 .contains("nvl2 should have been simplified to case"),
@@ -378,7 +381,7 @@ fn test_create_physical_expr_timestamp_subtraction_uses_session_timezone() {
         .create_physical_expr(col("timestamp_tz") - col("timestamp"), &df_schema)
         .unwrap();
     let result = physical_expr
-        .evaluate(&batch)
+        .evaluate(&batch, EvaluateCtx::empty())
         .unwrap()
         .into_array(batch.num_rows())
         .unwrap();
@@ -423,7 +426,7 @@ fn evaluate_expr_test(expr: Expr, expected_lines: Vec<&str>) {
         .create_physical_expr(expr, &df_schema)
         .unwrap();
 
-    let result = physical_expr.evaluate(batch).unwrap();
+    let result = physical_expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
     let array = result.into_array(1).unwrap();
     let result = pretty_format_columns("expr", &[array]).unwrap().to_string();
     let actual_lines = result.lines().collect::<Vec<_>>();

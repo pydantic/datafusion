@@ -4,6 +4,7 @@
 
 //! [`NestedLoopJoinExec`]: joins without equijoin (equality predicates).
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::Formatter;
 use std::ops::{BitOr, ControlFlow};
 use std::sync::Arc;
@@ -3885,7 +3886,7 @@ fn apply_filter_to_indices(
     )?;
     let result = filter
         .expression()
-        .evaluate(&intermediate)?
+        .evaluate(&intermediate, EvaluateCtx::empty())?
         .into_array(intermediate.num_rows())?;
     Ok(boolean_mask_from_filter(as_boolean_array(&result)?))
 }
@@ -3921,7 +3922,7 @@ fn apply_filter_to_row_join_batch(
 
     let filter_result = filter
         .expression()
-        .evaluate(&intermediate_batch)?
+        .evaluate(&intermediate_batch, EvaluateCtx::empty())?
         .into_array(intermediate_batch.num_rows())?;
     let filter_arr = as_boolean_array(&filter_result)?;
 
@@ -4420,7 +4421,7 @@ pub(crate) mod tests {
                             );
                             let values = child[0]
                                 .predicate
-                                .evaluate(&batch)?
+                                .evaluate(&batch, EvaluateCtx::empty())?
                                 .into_array(batch.num_rows())?;
                             assert_eq!(
                                 as_boolean_array(&values)?.iter().collect::<Vec<_>>(),

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::HashMap;
 use std::fmt;
 use std::mem::size_of;
@@ -3000,7 +3001,10 @@ impl CollectLeftAccumulator {
     /// # Returns
     /// Ok(()) if the update succeeds, or an error if expression evaluation fails
     fn update_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        let array = self.expr.evaluate(batch)?.into_array(batch.num_rows())?;
+        let array = self
+            .expr
+            .evaluate(batch, EvaluateCtx::empty())?
+            .into_array(batch.num_rows())?;
         self.min.update_batch(std::slice::from_ref(&array))?;
         self.max.update_batch(std::slice::from_ref(&array))?;
         Ok(())
@@ -3377,7 +3381,8 @@ fn build_in_memory(
     } else {
         concat_build_batches(schema, batches, input_bytes, &mut reservation, metrics)?
     };
-    let left_values = evaluate_expressions_to_arrays(on_left, &batch)?;
+    let left_values =
+        evaluate_expressions_to_arrays(on_left, &batch, EvaluateCtx::empty())?;
 
     let join_hash_map = if let Some((min_val, max_val)) = array_map_key_range(
         bounds.as_ref(),
@@ -7726,9 +7731,12 @@ mod tests {
 
         let join_hash_map = JoinHashMapU64::new(hashmap_left, next);
 
-        let left_keys_values = key_column.evaluate(&left)?.into_array(left.num_rows())?;
-        let right_keys_values =
-            key_column.evaluate(&right)?.into_array(right.num_rows())?;
+        let left_keys_values = key_column
+            .evaluate(&left, EvaluateCtx::empty())?
+            .into_array(left.num_rows())?;
+        let right_keys_values = key_column
+            .evaluate(&right, EvaluateCtx::empty())?
+            .into_array(right.num_rows())?;
         let mut hashes_buffer = vec![0; right.num_rows()];
         create_hashes([&right_keys_values], &random_state, &mut hashes_buffer)?;
 
@@ -7789,9 +7797,12 @@ mod tests {
 
         let join_hash_map = JoinHashMapU32::new(hashmap_left, next);
 
-        let left_keys_values = key_column.evaluate(&left)?.into_array(left.num_rows())?;
-        let right_keys_values =
-            key_column.evaluate(&right)?.into_array(right.num_rows())?;
+        let left_keys_values = key_column
+            .evaluate(&left, EvaluateCtx::empty())?
+            .into_array(left.num_rows())?;
+        let right_keys_values = key_column
+            .evaluate(&right, EvaluateCtx::empty())?
+            .into_array(right.num_rows())?;
         let mut hashes_buffer = vec![0; right.num_rows()];
         create_hashes([&right_keys_values], &random_state, &mut hashes_buffer)?;
 

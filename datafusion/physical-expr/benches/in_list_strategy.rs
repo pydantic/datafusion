@@ -47,6 +47,7 @@ use arrow::record_batch::RecordBatch;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use datafusion_common::{HashSet, ScalarValue};
 use datafusion_physical_expr::expressions::{col, in_list, lit};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use half::f16;
 use rand::distr::Alphanumeric;
 use rand::prelude::*;
@@ -143,7 +144,7 @@ fn bench_numeric<T, A>(
             .unwrap();
 
     c.bench_with_input(BenchmarkId::new(group, name), &batch, |b, batch| {
-        b.iter(|| expr.evaluate(batch).unwrap())
+        b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap())
     });
 }
 
@@ -247,7 +248,7 @@ where
             .unwrap();
 
     c.bench_with_input(BenchmarkId::new(group, name), &batch, |b, batch| {
-        b.iter(|| expr.evaluate(batch).unwrap())
+        b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap())
     });
 }
 
@@ -295,7 +296,7 @@ fn bench_string_shared_prefix<A>(
             .unwrap();
 
     c.bench_with_input(BenchmarkId::new(group, name), &batch, |b, batch| {
-        b.iter(|| expr.evaluate(batch).unwrap())
+        b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap())
     });
 }
 
@@ -345,7 +346,7 @@ fn bench_string_mixed_lengths<A>(
             .unwrap();
 
     c.bench_with_input(BenchmarkId::new(group, name), &batch, |b, batch| {
-        b.iter(|| expr.evaluate(batch).unwrap())
+        b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap())
     });
 }
 
@@ -768,7 +769,7 @@ fn bench_dict_int32(
             .unwrap();
 
     c.bench_with_input(BenchmarkId::new("dictionary", name), &batch, |b, batch| {
-        b.iter(|| expr.evaluate(batch).unwrap())
+        b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap())
     });
 }
 
@@ -810,7 +811,7 @@ fn bench_dict_string(
             .unwrap();
 
     c.bench_with_input(BenchmarkId::new("dictionary", name), &batch, |b, batch| {
-        b.iter(|| expr.evaluate(batch).unwrap())
+        b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap())
     });
 }
 
@@ -906,7 +907,7 @@ fn bench_dictionary_dispatch(c: &mut Criterion) {
                         ),
                     ),
                     &batch,
-                    |b, batch| b.iter(|| expr.evaluate(batch).unwrap()),
+                    |b, batch| b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap()),
                 );
             }
         }
@@ -1229,7 +1230,7 @@ fn bench_fixed_size_binary_inner(
             }
         }),
         &batch,
-        |b, batch| b.iter(|| expr.evaluate(batch).unwrap()),
+        |b, batch| b.iter(|| expr.evaluate(batch, EvaluateCtx::empty()).unwrap()),
     );
 }
 

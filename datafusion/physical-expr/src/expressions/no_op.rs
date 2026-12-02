@@ -4,6 +4,7 @@
 
 //! NoOp placeholder for physical operations
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -43,7 +44,11 @@ impl PhysicalExpr for NoOp {
         Ok(true)
     }
 
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         internal_err!("NoOp::evaluate() should not be called")
     }
 

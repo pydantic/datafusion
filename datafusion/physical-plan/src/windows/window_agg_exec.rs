@@ -4,6 +4,7 @@
 
 //! Stream and channel implementations for window function expressions.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 #[cfg(feature = "proto")]
@@ -531,7 +532,10 @@ impl WindowAggStream {
         let partition_by_sort_keys = self
             .ordered_partition_by_indices
             .iter()
-            .map(|idx| self.partition_by_sort_keys[*idx].evaluate_to_sort_column(&batch))
+            .map(|idx| {
+                self.partition_by_sort_keys[*idx]
+                    .evaluate_to_sort_column(&batch, EvaluateCtx::empty())
+            })
             .collect::<Result<Vec<_>>>()?;
         let partition_points =
             evaluate_partition_ranges(batch.num_rows(), &partition_by_sort_keys)?;

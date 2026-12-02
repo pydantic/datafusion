@@ -8,6 +8,7 @@ use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use crate::evaluate_ctx::EvaluateCtx;
 use crate::utils::scatter;
 
 use arrow::array::{Array, ArrayRef, BooleanArray, new_empty_array};
@@ -72,7 +73,13 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         Ok(self.return_field(input_schema)?.is_nullable())
     }
     /// Evaluate an expression against a RecordBatch
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue>;
+    ///
+    /// `ctx` carries per-execution state, such as the [`RunState`] of the
+    /// running query. Implementations with children must pass the same `ctx`
+    /// to them. Callers outside of an execution use [`EvaluateCtx::empty`].
+    ///
+    /// [`RunState`]: crate::evaluate_ctx::RunState
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue>;
     /// The output field associated with this expression
     fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> {
         Ok(Arc::new(Field::new(
@@ -109,6 +116,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         &self,
         batch: &RecordBatch,
         selection: &BooleanArray,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let row_count = batch.num_rows();
         if row_count != selection.len() {
@@ -122,7 +130,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         if selection.null_count() == 0 && !selection.has_false() {
             // All values from the `selection` filter are true and match the input batch.
             // No need to perform any filtering.
-            return self.evaluate(batch);
+            return self.evaluate(batch, ctx);
         }
 
         // Next, prepare the result array for each 'true' row in the selection vector.
@@ -141,7 +149,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
             // (worst case of length `row_count - 1`) of all the arrays in the record batch.
             // The resulting `filtered_batch` will contain one row per true in `selection`.
             let filtered_batch = filter_record_batch(batch, selection)?;
-            self.evaluate(&filtered_batch)?
+            self.evaluate(&filtered_batch, ctx)?
         };
 
         // Finally, scatter the filtered result array so that the indices match the input rows again.
@@ -933,7 +941,7 @@ where
 /// # impl PhysicalExpr for MyExpr {
 /// # fn data_type(&self, input_schema: &Schema) -> Result<DataType> { unimplemented!() }
 /// # fn nullable(&self, input_schema: &Schema) -> Result<bool> { unimplemented!() }
-/// # fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> { unimplemented!() }
+/// # fn evaluate(&self, batch: &RecordBatch, _ctx: &datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx) -> Result<ColumnarValue> { unimplemented!() }
 /// # fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> { unimplemented!() }
 /// # fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>>{ unimplemented!() }
 /// # fn with_new_children(self: Arc<Self>, children: Vec<Arc<dyn PhysicalExpr>>) -> Result<Arc<dyn PhysicalExpr>> { unimplemented!() }
@@ -1070,6 +1078,7 @@ pub fn is_volatile(expr: &Arc<dyn PhysicalExpr>) -> bool {
 
 #[cfg(test)]
 mod test {
+    use crate::evaluate_ctx::EvaluateCtx;
     use crate::physical_expr::PhysicalExpr;
     use arrow::array::{Array, BooleanArray, Int64Array, RecordBatch};
     use arrow::datatypes::{DataType, Schema};
@@ -1092,6 +1101,7 @@ mod test {
         fn evaluate(
             &self,
             batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
         ) -> datafusion_common::Result<ColumnarValue> {
             let data = vec![1; batch.num_rows()];
             Ok(ColumnarValue::Array(Arc::new(Int64Array::from(data))))
@@ -1145,7 +1155,9 @@ mod test {
         let expr = TestExpr {};
 
         // First check that the `evaluate_selection` is the expected one
-        let selection_result = expr.evaluate_selection(batch, selection).unwrap();
+        let selection_result = expr
+            .evaluate_selection(batch, selection, EvaluateCtx::empty())
+            .unwrap();
         assert_eq!(
             expected.to_array(1).unwrap().len(),
             selection_result.to_array(1).unwrap().len(),
@@ -1162,7 +1174,7 @@ mod test {
         if (0..batch.num_rows())
             .all(|row_idx| row_idx < selection.len() && selection.value(row_idx))
         {
-            let empty_result = expr.evaluate(batch).unwrap();
+            let empty_result = expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
 
             assert_arrays_eq!(
                 empty_result,
@@ -1176,7 +1188,8 @@ mod test {
         let expr = TestExpr {};
 
         // First check that the `evaluate_selection` is the expected one
-        let selection_result = expr.evaluate_selection(batch, selection);
+        let selection_result =
+            expr.evaluate_selection(batch, selection, EvaluateCtx::empty());
         assert!(selection_result.is_err(), "evaluate_selection should fail");
     }
 

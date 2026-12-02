@@ -8,6 +8,7 @@
 //! Its caller does not manage row indices, lookup cursors, match bitmaps, or
 //! output buffering. See the type's example for the input/output contract.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, UInt32Array, UInt64Array};
@@ -196,7 +197,11 @@ impl BatchedJoinProcessor {
             self.probe.is_none(),
             "BatchedJoinProcessor: drain the current input before pushing another batch"
         );
-        let keys = evaluate_expressions_to_arrays(&self.context.on_right, &batch)?;
+        let keys = evaluate_expressions_to_arrays(
+            &self.context.on_right,
+            &batch,
+            EvaluateCtx::empty(),
+        )?;
         let valid_keys = if matches!(&**self.build.data.map, Map::HashMap(_)) {
             let _timer = self.metrics.join_time.timer();
             self.hashes_buffer.clear();

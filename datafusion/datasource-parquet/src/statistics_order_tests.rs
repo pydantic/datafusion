@@ -4,6 +4,7 @@
 
 //! Regression tests for interpreting Parquet byte-array statistics orders.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -279,7 +280,7 @@ impl TestFile {
             .map(|batch| {
                 let batch = batch.unwrap();
                 let matches = physical
-                    .evaluate(&batch)
+                    .evaluate(&batch, EvaluateCtx::empty())
                     .unwrap()
                     .into_array(batch.num_rows())
                     .unwrap();

@@ -6,6 +6,7 @@
 //! based on statistics (e.g. Parquet Row Groups)
 //!
 //! [`Expr`]: https://docs.rs/datafusion/latest/datafusion/logical_expr/enum.Expr.html
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -734,7 +735,10 @@ impl PruningPredicate {
             build_statistics_record_batch(statistics, &self.required_columns)?;
 
         // Evaluate the pruning predicate on that record batch and append any results to the builder
-        builder.combine_value(self.predicate_expr.evaluate(&statistics_batch)?);
+        builder.combine_value(
+            self.predicate_expr
+                .evaluate(&statistics_batch, EvaluateCtx::empty())?,
+        );
 
         Ok(builder.build())
     }
@@ -4840,7 +4844,13 @@ mod tests {
             schema,
             vec![Arc::new(StringArray::from(vec!["middle", "other"]))],
         )?;
-        assert_eq!(not_in.evaluate(&batch)?.into_array(2)?.null_count(), 2);
+        assert_eq!(
+            not_in
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(2)?
+                .null_count(),
+            2
+        );
         Ok(())
     }
 
@@ -5006,7 +5016,7 @@ mod tests {
                 build_statistics_record_batch(&stats, predicate.required_columns())?;
             let result = predicate
                 .predicate_expr()
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())?;
             assert!(result.is_null(8), "type={data_type:?}");
             assert!(result.is_null(9), "type={data_type:?}");
@@ -5054,7 +5064,7 @@ mod tests {
         let batch = build_statistics_record_batch(&stats, predicate.required_columns())?;
         let result = predicate
             .predicate_expr()
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())?;
         assert_eq!(
             result.as_boolean().iter().collect::<Vec<_>>(),

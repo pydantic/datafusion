@@ -12,6 +12,7 @@
 //! This plan uses the [`OneSideHashJoiner`] object to facilitate join calculations
 //! for both its children.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{self, Debug};
 use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
@@ -1035,7 +1036,7 @@ fn determine_prune_length(
     // Evaluate the build side filter expression and convert it into an array
     let batch_arr = origin_sorted_expr
         .expr
-        .evaluate(buffer)?
+        .evaluate(buffer, EvaluateCtx::empty())?
         .into_array(buffer.num_rows())?;
 
     // Get the lower or upper interval based on the sort direction
@@ -1375,8 +1376,10 @@ fn lookup_join_hashmap(
     hashes_buffer: &mut Vec<u64>,
     deleted_offset: Option<usize>,
 ) -> Result<(UInt64Array, UInt32Array)> {
-    let keys_values = evaluate_expressions_to_arrays(probe_on, probe_batch)?;
-    let build_join_values = evaluate_expressions_to_arrays(build_on, build_batch)?;
+    let keys_values =
+        evaluate_expressions_to_arrays(probe_on, probe_batch, EvaluateCtx::empty())?;
+    let build_join_values =
+        evaluate_expressions_to_arrays(build_on, build_batch, EvaluateCtx::empty())?;
 
     hashes_buffer.clear();
     hashes_buffer.resize(probe_batch.num_rows(), 0);

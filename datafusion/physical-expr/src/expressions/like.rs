@@ -8,6 +8,7 @@ use arrow::record_batch::RecordBatch;
 use datafusion_common::{Result, assert_or_internal_err};
 use datafusion_expr::{ColumnarValue, Operator};
 use datafusion_physical_expr_common::datum::apply_cmp;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -100,9 +101,9 @@ impl PhysicalExpr for LikeExpr {
         Ok(self.expr.nullable(input_schema)? || self.pattern.nullable(input_schema)?)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let lhs = self.expr.evaluate(batch)?;
-        let rhs = self.pattern.evaluate(batch)?;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        let lhs = self.expr.evaluate(batch, ctx)?;
+        let rhs = self.pattern.evaluate(batch, ctx)?;
         match (self.negated, self.case_insensitive) {
             (false, false) => apply_cmp(Operator::LikeMatch, &lhs, &rhs),
             (false, true) => apply_cmp(Operator::ILikeMatch, &lhs, &rhs),
@@ -261,7 +262,7 @@ mod test {
 
             // compute
             let result = expression
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
             let result =

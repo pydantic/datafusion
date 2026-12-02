@@ -93,6 +93,7 @@ mod tests {
     };
     use datafusion_expr_common::columnar_value::ColumnarValue;
     use datafusion_functions::regex::regexp_like;
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
     fn test_schema() -> Schema {
         Schema::new(vec![
@@ -712,7 +713,11 @@ mod tests {
             fn nullable(&self, _input_schema: &Schema) -> Result<bool> {
                 Ok(true)
             }
-            fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+            fn evaluate(
+                &self,
+                batch: &RecordBatch,
+                _ctx: &EvaluateCtx,
+            ) -> Result<ColumnarValue> {
                 // Simulate the broken FFI Column path: when handed a dummy
                 // batch, return whatever scalar happens to materialize. If
                 // the simplifier ever reaches this branch for a leaf node,

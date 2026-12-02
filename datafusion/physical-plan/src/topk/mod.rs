@@ -12,6 +12,7 @@ use arrow::{
     row::{RowConverter, Rows, SortField},
 };
 use datafusion_expr::{ColumnarValue, Operator};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Borrow;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -265,7 +266,7 @@ impl<'a> TopKHeapBoundary<'a> {
         let mut scalar_values = Vec::with_capacity(sort_exprs.len());
         let row = self.batch.slice(self.row.index, 1);
         for sort_expr in sort_exprs {
-            let value = sort_expr.expr.evaluate(&row)?;
+            let value = sort_expr.expr.evaluate(&row, EvaluateCtx::empty())?;
 
             let scalar = match value {
                 ColumnarValue::Scalar(scalar) => scalar,
@@ -411,7 +412,7 @@ impl TopK {
 
         // If a filter is provided, update it with the new rows
         let filter = self.filter.read().expr.current()?;
-        let filtered = filter.evaluate(&batch)?;
+        let filtered = filter.evaluate(&batch, EvaluateCtx::empty())?;
         let num_rows = batch.num_rows();
         let array = filtered.into_array(num_rows)?;
         let mut filter = array.as_boolean().clone();
@@ -427,7 +428,7 @@ impl TopK {
             .expr
             .iter()
             .map(|expr| {
-                let value = expr.expr.evaluate(&batch)?;
+                let value = expr.expr.evaluate(&batch, EvaluateCtx::empty())?;
                 value.into_array(num_rows)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -825,7 +826,11 @@ impl TopK {
         let prefix_columns: Vec<ArrayRef> = self
             .common_sort_prefix
             .iter()
-            .map(|expr| expr.expr.evaluate(&row)?.into_array(1))
+            .map(|expr| {
+                expr.expr
+                    .evaluate(&row, EvaluateCtx::empty())?
+                    .into_array(1)
+            })
             .collect::<Result<_>>()?;
 
         prefix_converter.append(scratch, &prefix_columns)?;
@@ -1900,7 +1905,10 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
         let pk_arrays: Vec<ArrayRef> = self
             .partition_exprs
             .iter()
-            .map(|e| e.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.evaluate(batch, EvaluateCtx::empty())
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.partition_scratch_rows.clear();
         self.partition_converter
@@ -1909,7 +1917,11 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
         let ob_arrays: Vec<ArrayRef> = self
             .expr
             .iter()
-            .map(|e| e.expr.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.expr
+                    .evaluate(batch, EvaluateCtx::empty())
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.scratch_rows.clear();
         self.row_converter
@@ -2886,7 +2898,10 @@ impl PartitionedTopKDenseRank {
         let pk_arrays: Vec<ArrayRef> = self
             .partition_exprs
             .iter()
-            .map(|e| e.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.evaluate(batch, EvaluateCtx::empty())
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.partition_scratch_rows.clear();
         self.partition_converter
@@ -2914,7 +2929,11 @@ impl PartitionedTopKDenseRank {
         let ob_arrays: Vec<ArrayRef> = self
             .expr
             .iter()
-            .map(|e| e.expr.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.expr
+                    .evaluate(batch, EvaluateCtx::empty())
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.scratch_rows.clear();
         self.row_converter
@@ -3642,7 +3661,7 @@ mod tests {
         // The heap is full, so the threshold must now reject every row.
         let threshold = topk.filter.read().expr.current()?;
         let passing = threshold
-            .evaluate(&rejected)?
+            .evaluate(&rejected, EvaluateCtx::empty())?
             .into_array(rejected.num_rows())?;
         assert!(!passing.as_boolean().has_true());
 

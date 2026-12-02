@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -792,7 +793,7 @@ impl HashAggregateAccumulator {
         let (selection, argument_batch) = match &mut self.filter {
             None => (AggregateSelection::All, Some(Cow::Borrowed(batch))),
             Some(filter) => {
-                let selection = filter.evaluate(batch)?;
+                let selection = filter.evaluate(batch, EvaluateCtx::empty())?;
                 let argument_batch = filter.selected_batch(batch, &selection)?;
                 (selection, argument_batch)
             }
@@ -830,7 +831,7 @@ impl HashAggregateAccumulator {
                 filter: None,
             });
         };
-        let (arguments, selection) = match filter.evaluate(batch)? {
+        let (arguments, selection) = match filter.evaluate(batch, EvaluateCtx::empty())? {
             AggregateSelection::All => (self.evaluate_arguments(batch)?, None),
             AggregateSelection::Empty => {
                 // No argument is evaluated, but state conversion still needs

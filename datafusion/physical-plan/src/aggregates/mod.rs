@@ -129,6 +129,7 @@
 //! See [`PartialReduceHashAggregateStream`] for details.
 #![expect(rustdoc::private_intra_doc_links)]
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -3304,7 +3305,7 @@ pub fn evaluate_many(
     batch: &RecordBatch,
 ) -> Result<Vec<Vec<ArrayRef>>> {
     expr.iter()
-        .map(|expr| evaluate_expressions_to_arrays(expr, batch))
+        .map(|expr| evaluate_expressions_to_arrays(expr, batch, EvaluateCtx::empty()))
         .collect()
 }
 
@@ -3425,10 +3426,12 @@ pub fn evaluate_group_by(
     let exprs = evaluate_expressions_to_arrays(
         group_by.expr.iter().map(|(expr, _)| expr),
         batch,
+        EvaluateCtx::empty(),
     )?;
     let null_exprs = evaluate_expressions_to_arrays(
         group_by.null_expr.iter().map(|(expr, _)| expr),
         batch,
+        EvaluateCtx::empty(),
     )?;
 
     group_by
@@ -7534,6 +7537,7 @@ mod tests {
         fn evaluate(
             &self,
             batch: &RecordBatch,
+            ctx: &EvaluateCtx,
         ) -> Result<datafusion_expr::ColumnarValue> {
             self.batch_types.lock().push(
                 batch
@@ -7542,7 +7546,7 @@ mod tests {
                     .map(|column| column.data_type().clone())
                     .collect(),
             );
-            self.column.evaluate(batch)
+            self.column.evaluate(batch, ctx)
         }
 
         fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {

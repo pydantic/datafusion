@@ -26,6 +26,7 @@ use datafusion_common::{
 };
 use datafusion_expr_common::dyn_eq::{DynEq, DynHash};
 use datafusion_expr_common::signature::Volatility;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use std::any::Any;
 use std::cmp::Ordering;
@@ -379,7 +380,7 @@ impl LambdaArgument {
             args,
         )?;
 
-        self.body.evaluate(&merged)
+        self.body.evaluate(&merged, EvaluateCtx::empty())
     }
 }
 
@@ -1747,7 +1748,11 @@ mod tests {
     }
 
     impl PhysicalExpr for ColumnAt {
-        fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
             Ok(ColumnarValue::Array(Arc::clone(batch.column(self.0))))
         }
 

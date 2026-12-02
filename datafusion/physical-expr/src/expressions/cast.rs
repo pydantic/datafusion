@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -610,8 +611,8 @@ impl PhysicalExpr for CastExpr {
         Ok(child_nullable || target_nullable)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let value = self.expr.evaluate(batch)?;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        let value = self.expr.evaluate(batch, ctx)?;
         let cast_options = self.cast_options();
         value
             .cast_to(self.cast_type(), Some(&cast_options))
@@ -1090,7 +1091,9 @@ mod tests {
             vec![Arc::new(Float32Array::from(values.clone()))],
         )?;
         let expr = CastExpr::new(col("x", &schema)?, Float64, None);
-        let array = expr.evaluate(&batch)?.into_array(values.len())?;
+        let array = expr
+            .evaluate(&batch, EvaluateCtx::empty())?
+            .into_array(values.len())?;
         let widened = array.as_any().downcast_ref::<Float64Array>().unwrap();
         let mut bounds = vec![-f64::MAX, f64::MAX];
         for value in widened.values() {
@@ -1149,7 +1152,9 @@ mod tests {
             None,
         );
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, EvaluateCtx::empty())?
+            .into_array(batch.num_rows())?;
         Ok(as_struct_array(result.as_ref())?.clone())
     }
 
@@ -1178,7 +1183,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 
@@ -1227,7 +1232,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 
@@ -1320,7 +1325,10 @@ mod tests {
         )?;
         let expression =
             cast_with_options(col("a", &schema)?, &schema, Decimal128(6, 2), None)?;
-        let e = expression.evaluate(&batch).unwrap_err().strip_backtrace(); // panics on OK
+        let e = expression
+            .evaluate(&batch, EvaluateCtx::empty())
+            .unwrap_err()
+            .strip_backtrace(); // panics on OK
         assert_snapshot!(e, @r"
         Failed to cast field 'a' from Decimal128(10, 3) to Decimal128(6, 2)
         caused by
@@ -1334,7 +1342,7 @@ mod tests {
             Some(DEFAULT_SAFE_CAST_OPTIONS),
         )?;
         let result_safe = expression_safe
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("failed to convert to array");
 
@@ -1649,7 +1657,7 @@ mod tests {
         let a = StringArray::from(vec!["9.1"]);
         let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![Arc::new(a)])?;
         let expression = cast_with_options(col("a", &schema)?, &schema, Int32, None)?;
-        let result = expression.evaluate(&batch);
+        let result = expression.evaluate(&batch, EvaluateCtx::empty());
 
         let error = result.expect_err("expected error").strip_backtrace();
         assert_eq!(
@@ -1678,7 +1686,7 @@ mod tests {
         .expect("valid cast expression");
 
         let error = expression
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .expect_err("expected error")
             .strip_backtrace();
         assert_eq!(
@@ -1913,7 +1921,7 @@ mod tests {
         let expr = CastExpr::new_with_target_field(literal, target_field, None);
 
         let batch = RecordBatch::new_empty(schema);
-        let result = expr.evaluate(&batch)?;
+        let result = expr.evaluate(&batch, EvaluateCtx::empty())?;
         let ColumnarValue::Scalar(ScalarValue::Struct(array)) = result else {
             panic!("expected struct scalar");
         };
@@ -1930,7 +1938,7 @@ mod tests {
         let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![Arc::new(a)])?;
         let expression =
             cast_with_options(col("a", &schema)?, &schema, Decimal128(38, 38), None)?;
-        expression.evaluate(&batch)?;
+        expression.evaluate(&batch, EvaluateCtx::empty())?;
         Ok(())
     }
 
@@ -2116,7 +2124,7 @@ mod tests {
             let batch =
                 RecordBatch::try_new(schema, vec![input]).expect("valid input batch");
             let actual = expr
-                .evaluate(&batch)
+                .evaluate(&batch, EvaluateCtx::empty())
                 .expect("cast succeeds")
                 .into_array(batch.num_rows())
                 .expect("array result");
@@ -2186,7 +2194,9 @@ mod tests {
                 }
             }
             let batch = RecordBatch::try_new(schema, vec![input])?;
-            let actual = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+            let actual = expr
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(batch.num_rows())?;
             assert_eq!(actual.as_ref(), expected.as_ref());
         }
         for (source, target) in [
@@ -2250,7 +2260,7 @@ mod tests {
                 let expr =
                     CastExpr::new(col("a", &schema).unwrap(), target_type.clone(), None);
                 let actual = expr
-                    .evaluate(&batch)
+                    .evaluate(&batch, EvaluateCtx::empty())
                     .unwrap()
                     .into_array(batch.num_rows())
                     .unwrap();
@@ -2666,7 +2676,7 @@ mod tests {
             Some(DEFAULT_SAFE_CAST_OPTIONS),
         );
         let actual = expr
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .expect("safe cast succeeds")
             .into_array(batch.num_rows())
             .expect("array result");
@@ -2680,7 +2690,7 @@ mod tests {
         assert!(!properties.strictly_order_preserving);
 
         let expr = CastExpr::new(col("a", &schema).expect("column exists"), target, None);
-        assert!(expr.evaluate(&batch).is_err());
+        assert!(expr.evaluate(&batch, EvaluateCtx::empty()).is_err());
         assert_eq!(
             expr.get_properties(&[child])
                 .expect("cast properties")

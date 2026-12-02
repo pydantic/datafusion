@@ -8,6 +8,7 @@ use crate::PhysicalExpr;
 use crate::expressions::SqlSimilarToPattern;
 use crate::expressions::translate_scalar;
 use crate::intervals::cp_solver::{propagate_arithmetic, propagate_comparison};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::Hash;
@@ -572,7 +573,7 @@ impl PhysicalExpr for BinaryExpr {
         }
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         use arrow::compute::kernels::numeric::*;
 
         if self.op == Operator::And {
@@ -580,7 +581,7 @@ impl PhysicalExpr for BinaryExpr {
         }
 
         // Evaluate left-hand side expression.
-        let lhs = self.left.evaluate(batch)?;
+        let lhs = self.left.evaluate(batch, ctx)?;
 
         // Check if we can apply short-circuit evaluation.
         if self.op == Operator::Or {
@@ -588,7 +589,7 @@ impl PhysicalExpr for BinaryExpr {
                 ShortCircuitStrategy::None => {}
                 ShortCircuitStrategy::ReturnLeft => return Ok(lhs),
                 ShortCircuitStrategy::ReturnRight => {
-                    let rhs = self.right.evaluate(batch)?;
+                    let rhs = self.right.evaluate(batch, ctx)?;
                     return Ok(rhs);
                 }
                 ShortCircuitStrategy::PreSelection { mask, fill_value } => {
@@ -597,7 +598,7 @@ impl PhysicalExpr for BinaryExpr {
             }
         }
 
-        let rhs = match self.right.evaluate(batch) {
+        let rhs = match self.right.evaluate(batch, ctx) {
             Ok(rhs) => rhs,
             // A deterministic RHS may fail on rows the LHS already decided
             // (e.g. `x = 0 OR 1 / x > 1`), so retry on the undecided rows only.
@@ -1206,7 +1207,9 @@ impl BinaryExpr {
         // Use `filter_record_batch` directly because `evaluate_selection`
         // scatters the RHS back to the original batch length.
         let selection_batch = filter_record_batch(batch, mask)?;
-        let right_ret = self.right.evaluate(&selection_batch)?;
+        let right_ret = self
+            .right
+            .evaluate(&selection_batch, EvaluateCtx::empty())?;
 
         match &right_ret {
             ColumnarValue::Array(array) => {
@@ -1288,7 +1291,7 @@ impl BinaryExpr {
                 selections.push(undecided);
             }
 
-            let value = conjunct.evaluate(&input)?;
+            let value = conjunct.evaluate(&input, EvaluateCtx::empty())?;
             let so_far =
                 std::mem::replace(&mut result, ColumnarValue::Scalar(ScalarValue::Null));
             result = and_kleene_columnar(so_far, value, input.num_rows())?;
@@ -1896,7 +1899,7 @@ mod tests {
             RecordBatch::try_new(Arc::new(schema), vec![Arc::new(a), Arc::new(b)])?;
 
         let result = lt
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.len(), 5);
@@ -1943,7 +1946,7 @@ mod tests {
         assert_eq!("a@0 < b@1 OR a@0 = b@1", format!("{expr}"));
 
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.len(), 5);
@@ -1991,7 +1994,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 
@@ -3669,7 +3672,7 @@ mod tests {
             binary_op(col("a", &schema)?, op, col("b", &schema)?, &schema)?;
         let batch = RecordBatch::try_new(schema, data)?;
         let result = arithmetic_op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -3688,7 +3691,7 @@ mod tests {
         let arithmetic_op = binary_op(col("a", &schema)?, op, lit, &schema)?;
         let batch = RecordBatch::try_new(schema, data)?;
         let result = arithmetic_op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -3707,7 +3710,7 @@ mod tests {
         let data: Vec<ArrayRef> = vec![Arc::clone(left), Arc::clone(right)];
         let batch = RecordBatch::try_new(Arc::clone(schema), data)?;
         let result = op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -3727,7 +3730,7 @@ mod tests {
         let op = binary_op(scalar, op, col("a", schema)?, schema)?;
         let batch = RecordBatch::try_new(Arc::clone(schema), vec![Arc::clone(arr)])?;
         let result = op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.as_ref(), expected);
@@ -3747,7 +3750,7 @@ mod tests {
         let op = binary_op(col("a", schema)?, op, scalar, schema)?;
         let batch = RecordBatch::try_new(Arc::clone(schema), vec![Arc::clone(arr)])?;
         let result = op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.as_ref(), expected);
@@ -3932,7 +3935,7 @@ mod tests {
                 let batch =
                     RecordBatch::try_new(Arc::clone(schema), vec![Arc::clone(array)])?;
                 Ok(expr
-                    .evaluate(&batch)?
+                    .evaluate(&batch, EvaluateCtx::empty())?
                     .into_array(batch.num_rows())
                     .expect("Failed to convert to array"))
             };
@@ -3998,7 +4001,7 @@ mod tests {
             &schema,
         )?;
         let batch = RecordBatch::try_new(Arc::new(schema), vec![a, b])?;
-        let err = expr.evaluate(&batch).unwrap_err();
+        let err = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap_err();
         assert_contains!(err.to_string(), "failed to downcast array");
 
         Ok(())
@@ -4544,7 +4547,7 @@ mod tests {
             .unwrap();
 
         let result = expr
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .expect("evaluation")
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
@@ -5027,7 +5030,7 @@ mod tests {
         let data: Vec<ArrayRef> = vec![Arc::clone(left), Arc::clone(right)];
         let batch = RecordBatch::try_new(Arc::clone(schema), data)?;
         let result = arithmetic_op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -5579,7 +5582,7 @@ mod tests {
         .with_fail_on_overflow(true);
 
         // evaluate expression
-        let result = expr.evaluate(&batch);
+        let result = expr.evaluate(&batch, EvaluateCtx::empty());
         assert!(
             result
                 .err()
@@ -5610,7 +5613,7 @@ mod tests {
         .with_fail_on_overflow(true);
 
         // evaluate expression
-        let result = expr.evaluate(&batch);
+        let result = expr.evaluate(&batch, EvaluateCtx::empty());
         assert!(
             result
                 .err()
@@ -5641,7 +5644,7 @@ mod tests {
         .with_fail_on_overflow(true);
 
         // evaluate expression
-        let result = expr.evaluate(&batch);
+        let result = expr.evaluate(&batch, EvaluateCtx::empty());
         assert!(
             result
                 .err()
@@ -5664,7 +5667,7 @@ mod tests {
         let op = similar_to(negated, case_insensitive, col("a", schema)?, lit(pattern))?;
         let batch = RecordBatch::try_new(Arc::clone(schema), vec![Arc::new(a)])?;
         let result = op
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.as_ref(), expected);
@@ -5878,7 +5881,7 @@ mod tests {
             col("pattern", &schema).unwrap(),
         )
         .unwrap();
-        let result = op.evaluate(&batch).unwrap();
+        let result = op.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         let result_array = result.into_array(batch.num_rows()).unwrap();
         let result = as_boolean_array(&result_array).unwrap();
         assert!(result.value(0)); // "abc" ~ ^(?:a(?s:.*))$
@@ -5899,7 +5902,7 @@ mod tests {
         .unwrap();
         let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(a)]).unwrap();
         let result = op
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .unwrap()
             .into_array(batch.num_rows())
             .unwrap();
@@ -6253,7 +6256,7 @@ mod tests {
 
         // op: OR left: all true
         let left_expr = logical2physical(&logical_col("a").gt(expr_lit(0)), &schema);
-        let left_value = left_expr.evaluate(&batch).unwrap();
+        let left_value = left_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         assert!(matches!(
             check_short_circuit_for_or(&left_value, false),
             ShortCircuitStrategy::ReturnLeft
@@ -6262,7 +6265,7 @@ mod tests {
         // 20% false: OR can pre-select the false rows.
         let left_expr: Arc<dyn PhysicalExpr> =
             logical2physical(&logical_col("a").gt(expr_lit(2)), &schema);
-        let left_value = left_expr.evaluate(&batch).unwrap();
+        let left_value = left_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         let ColumnarValue::Array(array) = &left_value else {
             panic!("Expected ColumnarValue::Array");
         };
@@ -6285,7 +6288,7 @@ mod tests {
         // 60% false: OR falls back to normal evaluation.
         let left_expr: Arc<dyn PhysicalExpr> =
             logical2physical(&logical_col("a").gt(expr_lit(4)), &schema);
-        let left_value = left_expr.evaluate(&batch).unwrap();
+        let left_value = left_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         assert!(matches!(
             check_short_circuit_for_or(&left_value, false),
             ShortCircuitStrategy::None
@@ -6321,7 +6324,9 @@ mod tests {
 
         // Case: Mixed values with nulls, 60% not true: OR falls back to normal evaluation
         let mixed_nulls = logical2physical(&logical_col("c"), &schema_nullable);
-        let mixed_nulls_value = mixed_nulls.evaluate(&batch_nullable).unwrap();
+        let mixed_nulls_value = mixed_nulls
+            .evaluate(&batch_nullable, EvaluateCtx::empty())
+            .unwrap();
         assert!(matches!(
             check_short_circuit_for_or(&mixed_nulls_value, false),
             ShortCircuitStrategy::None
@@ -6336,7 +6341,9 @@ mod tests {
         .unwrap();
 
         let null_expr = logical2physical(&logical_col("e"), &null_batch.schema());
-        let null_value = null_expr.evaluate(&null_batch).unwrap();
+        let null_value = null_expr
+            .evaluate(&null_batch, EvaluateCtx::empty())
+            .unwrap();
 
         // All nulls shouldn't short-circuit for OR
         assert!(matches!(
@@ -6490,7 +6497,7 @@ mod tests {
 
         let expr = logical2physical(&logical_col("c").and(expr_lit(true)), &schema);
 
-        let result = expr.evaluate(&batch).unwrap();
+        let result = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         let ColumnarValue::Array(result_arr) = result else {
             panic!("Expected ColumnarValue::Array");
         };
@@ -6516,7 +6523,7 @@ mod tests {
 
         let expr = logical2physical(&logical_col("c").or(expr_lit(false)), &schema);
 
-        let result = expr.evaluate(&batch).unwrap();
+        let result = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         let ColumnarValue::Array(result_arr) = result else {
             panic!("Expected ColumnarValue::Array");
         };
@@ -6592,7 +6599,11 @@ mod tests {
 
                 let expr =
                     logical2physical(&logical_col("c").or(logical_col("d")), &schema);
-                let result = expr.evaluate(&batch).unwrap().into_array(c.len()).unwrap();
+                let result = expr
+                    .evaluate(&batch, EvaluateCtx::empty())
+                    .unwrap()
+                    .into_array(c.len())
+                    .unwrap();
 
                 let expected = or_kleene(c, d).unwrap();
                 assert_eq!(
@@ -6687,9 +6698,13 @@ mod tests {
             self.inner.nullable(input_schema)
         }
 
-        fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+            ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
             self.log.lock().unwrap().push((self.id, batch.num_rows()));
-            self.inner.evaluate(batch)
+            self.inner.evaluate(batch, ctx)
         }
 
         fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
@@ -6771,7 +6786,9 @@ mod tests {
                     right_deep_and(&conjuncts),
                     balanced_and(&conjuncts),
                 ] {
-                    let result = expr.evaluate(&batch)?.into_array(num_rows)?;
+                    let result = expr
+                        .evaluate(&batch, EvaluateCtx::empty())?
+                        .into_array(num_rows)?;
                     assert_eq!(&expected, result.as_boolean(), "{expr}");
                 }
             }
@@ -6800,7 +6817,9 @@ mod tests {
             right_deep_and(&recorded),
             balanced_and(&recorded),
         ] {
-            let result = expr.evaluate(batch)?.into_array(batch.num_rows())?;
+            let result = expr
+                .evaluate(batch, EvaluateCtx::empty())?
+                .into_array(batch.num_rows())?;
             let log = std::mem::take(&mut *log.lock().unwrap());
             let (ids, rows): (Vec<_>, Vec<_>) = log.into_iter().unzip();
             assert_eq!(ids, (0..conjuncts.len()).collect::<Vec<_>>(), "{expr}");
@@ -6908,7 +6927,9 @@ mod tests {
             right_deep_and(&conjuncts),
             balanced_and(&conjuncts),
         ] {
-            let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+            let result = expr
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(batch.num_rows())?;
             assert_eq!(&expected, result.as_boolean(), "{expr}");
         }
         Ok(())
@@ -7036,7 +7057,7 @@ mod tests {
             BinaryExpr::new(Arc::clone(&a), Operator::And, Arc::clone(&b)),
             BinaryExpr::new(b, Operator::And, a),
         ] {
-            let err = expr.evaluate(&batch).unwrap_err();
+            let err = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap_err();
             assert_contains!(err.to_string(), "Cannot evaluate AND with a Int32 operand");
         }
         Ok(())
@@ -7090,7 +7111,9 @@ mod tests {
                                 // duplicating its checked and wrapping arithmetic.
                                 let runtime = BinaryExpr::new(lit(a), op, lit(b))
                                     .with_fail_on_overflow(checked);
-                                let result = match runtime.evaluate(&batch) {
+                                let result = match runtime
+                                    .evaluate(&batch, EvaluateCtx::empty())
+                                {
                                     Ok(value) => value.into_array(1).unwrap(),
                                     Err(error) => {
                                         assert!(
@@ -7242,7 +7265,11 @@ mod tests {
             vec![Arc::new(UInt8Array::from(vec![0, 1]))],
         )
         .unwrap();
-        let actual = expr.evaluate(&batch).unwrap().into_array(2).unwrap();
+        let actual = expr
+            .evaluate(&batch, EvaluateCtx::empty())
+            .unwrap()
+            .into_array(2)
+            .unwrap();
         assert_eq!(actual.as_ref(), &UInt8Array::from(vec![255, 0]));
         assert_eq!(properties.sort_properties, SortProperties::Unordered);
         for value in [0u8, 255] {
@@ -7431,7 +7458,7 @@ mod tests {
         let eq_expr =
             binary_expr(Arc::clone(&a), Operator::Eq, Arc::clone(&b), &schema).unwrap();
 
-        let eq_result = eq_expr.evaluate(&batch).unwrap();
+        let eq_result = eq_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
         let expected =
             BooleanArray::from_iter(vec![Some(true), Some(true), Some(true), Some(true)]);
         assert_eq!(eq_result.into_array(4).unwrap().as_boolean(), &expected);
@@ -7830,7 +7857,9 @@ mod tests {
             expr: &Arc<dyn PhysicalExpr>,
             batch: &RecordBatch,
         ) -> Result<BooleanArray> {
-            let result = expr.evaluate(batch)?.into_array(batch.num_rows())?;
+            let result = expr
+                .evaluate(batch, EvaluateCtx::empty())?
+                .into_array(batch.num_rows())?;
             Ok(result.as_boolean().clone())
         }
 
@@ -7940,8 +7969,15 @@ mod tests {
                 Ok(true)
             }
 
-            fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-                let input = self.input.evaluate(batch)?.into_array(batch.num_rows())?;
+            fn evaluate(
+                &self,
+                batch: &RecordBatch,
+                ctx: &EvaluateCtx,
+            ) -> Result<ColumnarValue> {
+                let input = self
+                    .input
+                    .evaluate(batch, ctx)?
+                    .into_array(batch.num_rows())?;
                 let input = input.as_primitive::<Float32Type>();
                 let unneeded = input
                     .iter()

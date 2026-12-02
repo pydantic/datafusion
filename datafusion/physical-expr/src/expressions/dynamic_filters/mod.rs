@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use parking_lot::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fmt::Display, hash::Hash, sync::Arc};
@@ -595,6 +596,7 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
     fn evaluate(
         &self,
         batch: &arrow::record_batch::RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let current = self.current()?;
         #[cfg(test)]
@@ -604,7 +606,7 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
             self.nullable(&schema)?;
             self.data_type(&schema)?;
         };
-        current.evaluate(batch)
+        current.evaluate(batch, ctx)
     }
 
     fn fmt_sql(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -955,8 +957,12 @@ mod test {
         )
         .unwrap();
         // Evaluate the expression on both batches
-        let result_1 = dynamic_filter_1.evaluate(&batch_1).unwrap();
-        let result_2 = dynamic_filter_2.evaluate(&batch_2).unwrap();
+        let result_1 = dynamic_filter_1
+            .evaluate(&batch_1, EvaluateCtx::empty())
+            .unwrap();
+        let result_2 = dynamic_filter_2
+            .evaluate(&batch_2, EvaluateCtx::empty())
+            .unwrap();
         // Check that the results are the same
         let ColumnarValue::Array(arr_1) = result_1 else {
             panic!("Expected ColumnarValue::Array");
@@ -980,8 +986,12 @@ mod test {
             .update(Arc::clone(&new_expr) as Arc<dyn PhysicalExpr>)
             .expect("Failed to update expression");
         // Now we should be able to evaluate the new expression on both batches
-        let result_1 = dynamic_filter_1.evaluate(&batch_1).unwrap();
-        let result_2 = dynamic_filter_2.evaluate(&batch_2).unwrap();
+        let result_1 = dynamic_filter_1
+            .evaluate(&batch_1, EvaluateCtx::empty())
+            .unwrap();
+        let result_2 = dynamic_filter_2
+            .evaluate(&batch_2, EvaluateCtx::empty())
+            .unwrap();
         // Check that the results are the same
         let ColumnarValue::Array(arr_1) = result_1 else {
             panic!("Expected ColumnarValue::Array");
@@ -1075,7 +1085,9 @@ mod test {
             (target_view, false),    // b > a
             (sibling, true),         // c > d
         ] {
-            let actual = filter.evaluate(&batch)?.into_array(1)?;
+            let actual = filter
+                .evaluate(&batch, EvaluateCtx::empty())?
+                .into_array(1)?;
             let expected = ScalarValue::Boolean(Some(expected)).to_array_of_size(1)?;
             assert_eq!(actual.as_ref(), expected.as_ref());
         }
@@ -1237,7 +1249,9 @@ mod test {
         );
         let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
         assert!(
-            dynamic_filter.evaluate(&batch).is_err(),
+            dynamic_filter
+                .evaluate(&batch, EvaluateCtx::empty())
+                .is_err(),
             "Expected err when evaluate is called after changing the expression."
         );
     }
@@ -1327,8 +1341,8 @@ mod test {
         .unwrap();
 
         // Evaluate both remapped expressions
-        let result_1 = remapped_1.evaluate(&batch).unwrap();
-        let result_2 = remapped_2.evaluate(&batch).unwrap();
+        let result_1 = remapped_1.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let result_2 = remapped_2.evaluate(&batch, EvaluateCtx::empty()).unwrap();
 
         // Extract arrays from results
         let ColumnarValue::Array(arr_1) = result_1 else {

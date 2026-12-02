@@ -9,6 +9,7 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use datafusion_expr::Operator;
 use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::expressions::{BinaryExpr, Column};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::hint::black_box;
@@ -68,7 +69,10 @@ fn bench_concat_utf8view(c: &mut Criterion) {
             &null_density,
             |b, _| {
                 b.iter(|| {
-                    black_box(expr.evaluate(black_box(&batch)).unwrap());
+                    black_box(
+                        expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                            .unwrap(),
+                    );
                 })
             },
         );

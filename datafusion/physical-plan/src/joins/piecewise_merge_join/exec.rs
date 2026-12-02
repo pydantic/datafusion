@@ -21,6 +21,7 @@ use datafusion_physical_expr::{
     Distribution, LexOrdering, OrderingRequirements, PhysicalExpr, PhysicalExprRef,
     PhysicalSortExpr,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::fmt_sql;
 use futures::{StreamExt, TryStreamExt};
 use std::fmt::Formatter;
@@ -1005,7 +1006,7 @@ async fn build_buffered_data(
 
     // Evaluate physical expression on the buffered side.
     let buffered_values = on_buffered
-        .evaluate(&single_batch)?
+        .evaluate(&single_batch, EvaluateCtx::empty())?
         .into_array(single_batch.num_rows())?;
 
     // We add the single batch size + the memory of the join keys
@@ -1121,7 +1122,9 @@ async fn partition_extreme(
         metrics.build_input_batches.add(1);
         metrics.build_input_rows.add(batch.num_rows());
 
-        let keys = on_buffered.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let keys = on_buffered
+            .evaluate(&batch, EvaluateCtx::empty())?
+            .into_array(batch.num_rows())?;
 
         // Reduced and dropped within this iteration, but as wide as the batch, and every
         // partition folds one of these at once. Resized rather than grown, so what the pool
@@ -1195,7 +1198,9 @@ async fn build_buffered_extreme(
         Some(extreme) => extreme,
         None => {
             let empty = RecordBatch::new_empty(buffered_schema);
-            let keys = on_buffered.evaluate(&empty)?.into_array(0)?;
+            let keys = on_buffered
+                .evaluate(&empty, EvaluateCtx::empty())?
+                .into_array(0)?;
             extreme_key(&keys, descending)?
         }
     };

@@ -16,6 +16,7 @@ use datafusion_physical_expr::{
     expressions::{BinaryExpr, Column, Literal, cast, in_list},
     planner::logical2physical,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::hint::black_box;
@@ -211,7 +212,11 @@ fn benchmark_binary_op_in_short_circuit(c: &mut Criterion) {
     {
         for (name, batch) in batches_and.into_iter() {
             c.bench_function(&format!("short_circuit/and/{name}"), |b| {
-                b.iter(|| expr_and.evaluate(black_box(&batch)).unwrap())
+                b.iter(|| {
+                    expr_and
+                        .evaluate(black_box(&batch), EvaluateCtx::empty())
+                        .unwrap()
+                })
             });
         }
     }
@@ -219,7 +224,11 @@ fn benchmark_binary_op_in_short_circuit(c: &mut Criterion) {
     {
         for (name, batch) in batches_or.into_iter() {
             c.bench_function(&format!("short_circuit/or/{name}"), |b| {
-                b.iter(|| expr_or.evaluate(black_box(&batch)).unwrap())
+                b.iter(|| {
+                    expr_or
+                        .evaluate(black_box(&batch), EvaluateCtx::empty())
+                        .unwrap()
+                })
             });
         }
     }
@@ -398,7 +407,7 @@ fn benchmark_conjunction(c: &mut Criterion) {
                     &format!(
                         "conjunction/k{num_conjuncts}_p{pass_rate_label}{suffix}_w{payload_columns}/{shape}"
                     ),
-                    |b| b.iter(|| expr.evaluate(black_box(&batch)).unwrap()),
+                    |b| b.iter(|| expr.evaluate(black_box(&batch), EvaluateCtx::empty()).unwrap()),
                 );
             }
         }
@@ -532,7 +541,12 @@ fn benchmark_date32_subtract(c: &mut Criterion) {
         );
 
         c.bench_function(&format!("date32_subtract/{name}"), |b| {
-            b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+            b.iter(|| {
+                black_box(
+                    expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                        .unwrap(),
+                )
+            })
         });
     }
 }
@@ -548,7 +562,12 @@ fn benchmark_date64_subtract(c: &mut Criterion) {
         );
 
         c.bench_function(&format!("date64_subtract/{name}"), |b| {
-            b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+            b.iter(|| {
+                black_box(
+                    expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                        .unwrap(),
+                )
+            })
         });
     }
 }

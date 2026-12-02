@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -147,7 +148,11 @@ pub fn apply_projection(
     // Apply projection to the input record batch.
     let projected_values = projection_mapping
         .iter()
-        .map(|(source, _target)| source.evaluate(input_data)?.into_array(num_rows))
+        .map(|(source, _target)| {
+            source
+                .evaluate(input_data, EvaluateCtx::empty())?
+                .into_array(num_rows)
+        })
         .collect::<Result<Vec<_>>>()?;
     let projected_batch = if projected_values.is_empty() {
         RecordBatch::new_empty(Arc::clone(&output_schema))
@@ -293,7 +298,8 @@ pub fn is_table_same_after_sort(
     let sort_columns = required_ordering
         .iter()
         .map(|order_expr| {
-            let expr_result = order_expr.expr.evaluate(&new_batch)?;
+            let expr_result =
+                order_expr.expr.evaluate(&new_batch, EvaluateCtx::empty())?;
             let values = expr_result.into_array(new_batch.num_rows())?;
             Ok(SortColumn {
                 values,
@@ -811,7 +817,7 @@ fn get_sort_columns(
 ) -> Result<Vec<SortColumn>> {
     ordering
         .iter()
-        .map(|expr| expr.evaluate_to_sort_column(batch))
+        .map(|expr| expr.evaluate_to_sort_column(batch, EvaluateCtx::empty()))
         .collect::<Result<Vec<_>>>()
 }
 

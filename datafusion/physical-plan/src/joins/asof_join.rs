@@ -52,6 +52,7 @@
 //!
 //! [ASOF JOIN]: https://docs.snowflake.com/en/sql-reference/constructs/asof-join
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Formatter;
@@ -889,14 +890,17 @@ impl InputCursor {
             let key_arrays = self
                 .key_exprs
                 .iter()
-                .map(|expr| expr.evaluate(&batch)?.into_array(batch.num_rows()))
+                .map(|expr| {
+                    expr.evaluate(&batch, EvaluateCtx::empty())?
+                        .into_array(batch.num_rows())
+                })
                 .collect::<Result<Vec<_>>>()?;
             self.key_validity =
                 matchable_join_keys(&key_arrays, NullEquality::NullEqualsNothing);
             self.key_arrays = key_arrays.into();
             let match_array = self
                 .match_expr
-                .evaluate(&batch)?
+                .evaluate(&batch, EvaluateCtx::empty())?
                 .into_array(batch.num_rows())?;
             self.match_validity = match_array.logical_nulls();
             // Arrow's comparator distinguishes -0.0 from +0.0, while SQL does
@@ -1534,7 +1538,11 @@ mod tests {
             Ok(false)
         }
 
-        fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+        fn evaluate(
+            &self,
+            _batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
             Ok(ColumnarValue::Scalar(ScalarValue::Int64(Some(1))))
         }
 

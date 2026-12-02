@@ -6,6 +6,7 @@
 //! partitions to M output partitions based on a partitioning scheme, optionally
 //! maintaining the order of the input rows in the output.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{Debug, Display, Formatter};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -835,12 +836,12 @@ impl PhysicalExpr for RangeExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         if self.router.split_points().is_empty() {
             return Ok(ColumnarValue::Scalar(ScalarValue::UInt64(Some(0))));
         }
 
-        let arrays = evaluate_expressions_to_arrays(self.on_columns.iter(), batch)?;
+        let arrays = evaluate_expressions_to_arrays(self.on_columns.iter(), batch, ctx)?;
         let mut partition_ids = Vec::with_capacity(batch.num_rows());
         self.router
             .route_partition_ids(&arrays, &mut partition_ids)?;
@@ -1256,8 +1257,11 @@ impl BatchPartitioner {
                     // Tracking time required for distributing indexes across output partitions
                     let timer = self.timer.timer();
 
-                    let arrays =
-                        evaluate_expressions_to_arrays(exprs.as_slice(), &batch)?;
+                    let arrays = evaluate_expressions_to_arrays(
+                        exprs.as_slice(),
+                        &batch,
+                        EvaluateCtx::empty(),
+                    )?;
 
                     hash_buffer.clear();
                     hash_buffer.resize(batch.num_rows(), 0);
@@ -1296,6 +1300,7 @@ impl BatchPartitioner {
                         let arrays = evaluate_expressions_to_arrays(
                             ordering.iter().map(|e| &e.expr),
                             &batch,
+                            EvaluateCtx::empty(),
                         )?;
 
                         for v in indices.iter_mut() {
@@ -3524,7 +3529,7 @@ mod tests {
             )],
         )?;
 
-        let res = expr.evaluate(&batch)?;
+        let res = expr.evaluate(&batch, EvaluateCtx::empty())?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };
@@ -3579,7 +3584,7 @@ mod tests {
             ],
         )?;
 
-        let res = expr.evaluate(&batch)?;
+        let res = expr.evaluate(&batch, EvaluateCtx::empty())?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };
@@ -3615,7 +3620,7 @@ mod tests {
             vec![Arc::new(Int64Array::from(vec![Some(50), Some(200)]))],
         )?;
 
-        let res = expr.evaluate(&batch)?;
+        let res = expr.evaluate(&batch, EvaluateCtx::empty())?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };

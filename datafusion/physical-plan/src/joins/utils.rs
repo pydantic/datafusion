@@ -4,6 +4,7 @@
 
 //! Join related functionality used both on logical and physical plans
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::{Ordering, min};
 use std::collections::HashSet;
 use std::fmt::{self, Debug};
@@ -1514,7 +1515,7 @@ pub(crate) fn apply_join_filter_to_indices(
             )?;
             let filter_result = filter
                 .expression()
-                .evaluate(&intermediate_batch)?
+                .evaluate(&intermediate_batch, EvaluateCtx::empty())?
                 .into_array(intermediate_batch.num_rows())?;
             filter_results.push(filter_result);
         }
@@ -1538,7 +1539,7 @@ pub(crate) fn apply_join_filter_to_indices(
 
         filter
             .expression()
-            .evaluate(&intermediate_batch)?
+            .evaluate(&intermediate_batch, EvaluateCtx::empty())?
             .into_array(intermediate_batch.num_rows())?
     };
 
@@ -2440,7 +2441,7 @@ pub fn update_hash(
     null_equality: NullEquality,
 ) -> Result<()> {
     // evaluate the keys
-    let keys_values = evaluate_expressions_to_arrays(on, batch)?;
+    let keys_values = evaluate_expressions_to_arrays(on, batch, EvaluateCtx::empty())?;
     update_hash_from_values(
         &keys_values,
         hash_map,

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
@@ -1978,7 +1979,7 @@ fn filter_and_project(
     projection: Option<&[usize]>,
 ) -> Result<RecordBatch> {
     predicate
-        .evaluate(batch)
+        .evaluate(batch, EvaluateCtx::empty())
         .and_then(|v| v.into_array(batch.num_rows()))
         .and_then(|array| {
             Ok(match (as_boolean_array(&array), projection) {
@@ -2030,7 +2031,7 @@ impl Stream for FilterExecStream {
                 Some(Ok(batch)) => {
                     let timer = elapsed_compute.timer();
                     let status = self.predicate.as_ref()
-                        .evaluate(&batch)
+                        .evaluate(&batch, EvaluateCtx::empty())
                         .and_then(|v| v.into_array(batch.num_rows()))
                         .and_then(|array| {
                             Ok(match self.projection.as_ref()  {
@@ -3314,7 +3315,11 @@ mod tests {
             vec![Arc::new(Int32Array::from(vec![i32::MIN]))],
         )
         .unwrap();
-        let result = predicate.evaluate(&batch).unwrap().into_array(1).unwrap();
+        let result = predicate
+            .evaluate(&batch, EvaluateCtx::empty())
+            .unwrap()
+            .into_array(1)
+            .unwrap();
         assert_eq!(
             result.as_ref(),
             &arrow::array::BooleanArray::from(vec![true])

@@ -52,6 +52,7 @@
 //! - `WHERE s['value'] > 5` — pushed down (accesses a primitive leaf)
 //! - `WHERE s IS NOT NULL`  — not pushed down (references the whole struct)
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 use arrow::array::BooleanArray;
@@ -143,7 +144,7 @@ impl ArrowPredicate for DatafusionArrowPredicate {
         let mut timer = self.time.timer();
 
         self.physical_expr
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::empty())
             .and_then(|v| v.into_array(batch.num_rows()))
             .and_then(|array| {
                 let bool_arr = as_boolean_array(&array)?.clone();
@@ -1663,7 +1664,7 @@ mod test {
         table_schema: &Arc<Schema>,
     ) -> bool {
         let batch = RecordBatch::new_empty(Arc::clone(table_schema));
-        expr.evaluate(&batch).is_ok()
+        expr.evaluate(&batch, EvaluateCtx::empty()).is_ok()
     }
 
     /// Multiple sibling fields under one struct root: `s['value'] AND s['label']`.

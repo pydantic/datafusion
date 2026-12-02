@@ -338,6 +338,7 @@ pub fn add_offset_to_physical_sort_exprs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
     use crate::expressions::{BinaryExpr, Literal, UnKnownColumn};
     use crate::physical_expr::{
@@ -519,7 +520,11 @@ mod tests {
             Ok(false)
         }
 
-        fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+        fn evaluate(
+            &self,
+            _batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
             Ok(ColumnarValue::Scalar(ScalarValue::Boolean(Some(
                 self.volatile,
             ))))

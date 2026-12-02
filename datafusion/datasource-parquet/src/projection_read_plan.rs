@@ -1138,6 +1138,7 @@ mod test {
     use datafusion_expr::{Expr, col};
     use datafusion_functions::core::get_field;
     use datafusion_physical_expr::planner::logical2physical;
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::arrow::{ArrowSchemaConverter, ArrowWriter};
     use parquet::file::metadata::ParquetMetaData;
@@ -1754,7 +1755,11 @@ mod test {
         let label = get_field_of(projected, "s", "label");
 
         let rows = batch.num_rows();
-        let cast_out = cast.evaluate(&batch).unwrap().into_array(rows).unwrap();
+        let cast_out = cast
+            .evaluate(&batch, EvaluateCtx::empty())
+            .unwrap()
+            .into_array(rows)
+            .unwrap();
         let cast_out = cast_out.as_any().downcast_ref::<StructArray>().unwrap();
         assert_eq!(cast_out.num_columns(), 1, "`pad` and `label` were pruned");
         assert_eq!(
@@ -1762,7 +1767,11 @@ mod test {
             &Int32Array::from(vec![10, 20, 30]) as &dyn Array
         );
 
-        let label_out = label.evaluate(&batch).unwrap().into_array(rows).unwrap();
+        let label_out = label
+            .evaluate(&batch, EvaluateCtx::empty())
+            .unwrap()
+            .into_array(rows)
+            .unwrap();
         assert_eq!(
             label_out.as_ref(),
             &StringArray::from(vec!["a", "b", "c"]) as &dyn Array

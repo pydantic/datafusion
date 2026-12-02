@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{self, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -324,9 +325,15 @@ where
         Ok(true)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let min = self.min.evaluate(batch)?.into_array(batch.num_rows())?;
-        let max = self.max.evaluate(batch)?.into_array(batch.num_rows())?;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        let min = self
+            .min
+            .evaluate(batch, ctx)?
+            .into_array(batch.num_rows())?;
+        let max = self
+            .max
+            .evaluate(batch, ctx)?
+            .into_array(batch.num_rows())?;
         // Unlike view casts, dictionary-to-primitive casts propagate both key
         // and value NULLs, so no logical-null intersection is necessary here.
         let min = cast(&min, &self.data_type)?;

@@ -11,6 +11,7 @@ use arrow::{
 };
 use datafusion_common::{Result, ScalarValue};
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -61,8 +62,8 @@ impl PhysicalExpr for IsNullExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let arg = self.arg.evaluate(batch)?;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        let arg = self.arg.evaluate(batch, ctx)?;
         match arg {
             ColumnarValue::Array(array) => Ok(ColumnarValue::Array(Arc::new(
                 arrow::compute::is_null(&array)?,
@@ -158,7 +159,7 @@ mod tests {
         let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(a)])?;
 
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =

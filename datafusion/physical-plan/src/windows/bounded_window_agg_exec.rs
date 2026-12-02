@@ -7,6 +7,7 @@
 //! the input data seen so far), which makes it appropriate when processing
 //! infinite inputs.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::{Ordering, min};
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -1130,7 +1131,7 @@ impl PartitionSearcher for SortedSearch {
         let partition_columns = self
             .partition_by_sort_keys
             .iter()
-            .map(|elem| elem.evaluate_to_sort_column(record_batch))
+            .map(|elem| elem.evaluate_to_sort_column(record_batch, EvaluateCtx::empty()))
             .collect::<Result<Vec<_>>>()?;
         // Reorder `partition_columns` such that its ordering matches input ordering.
         let partition_columns_ordered =
@@ -1242,12 +1243,14 @@ fn evaluate_partition_by_column_values(
     window_expr[0]
         .partition_by()
         .iter()
-        .map(|item| match item.evaluate(record_batch)? {
-            ColumnarValue::Array(array) => Ok(array),
-            ColumnarValue::Scalar(scalar) => {
-                scalar.to_array_of_size(record_batch.num_rows())
-            }
-        })
+        .map(
+            |item| match item.evaluate(record_batch, EvaluateCtx::empty())? {
+                ColumnarValue::Array(array) => Ok(array),
+                ColumnarValue::Scalar(scalar) => {
+                    scalar.to_array_of_size(record_batch.num_rows())
+                }
+            },
+        )
         .collect()
 }
 

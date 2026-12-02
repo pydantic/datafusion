@@ -4,6 +4,7 @@
 
 //! Physical column reference: [`Column`]
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -105,7 +106,7 @@ impl PhysicalExpr for Column {
     }
 
     /// Evaluate the expression
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, _ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         self.bounds_check(batch.schema().as_ref())?;
         Ok(ColumnarValue::Array(Arc::clone(batch.column(self.index))))
     }
@@ -256,6 +257,7 @@ pub fn with_new_schema(
 mod test {
     use super::Column;
     use crate::physical_expr::PhysicalExpr;
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
     use arrow::array::StringArray;
     use arrow::datatypes::{DataType, Field, Schema};
@@ -291,7 +293,10 @@ mod test {
         let data: StringArray = vec!["data"].into();
         let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(data)]).unwrap();
         let col = Column::new("id", 9);
-        let error = col.evaluate(&batch).expect_err("error").strip_backtrace();
+        let error = col
+            .evaluate(&batch, EvaluateCtx::empty())
+            .expect_err("error")
+            .strip_backtrace();
         assert!("Internal error: PhysicalExpr Column references column 'id' at index 9 (zero-based) \
              but input schema only has 1 columns: [\"foo\"].\nThis issue was likely caused by a bug \
              in DataFusion's code. Please help us to resolve this by filing a bug report \

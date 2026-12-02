@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod sp_repartition_fuzz_tests {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::sync::Arc;
 
     use arrow::array::{ArrayRef, Int64Array, RecordBatch, UInt64Array};
@@ -249,7 +250,9 @@ mod sp_repartition_fuzz_tests {
                 let err_msg = format!("error in eq properties: {eq_properties:?}");
                 let sort_columns = ordering
                     .iter()
-                    .map(|sort_expr| sort_expr.evaluate_to_sort_column(&res))
+                    .map(|sort_expr| {
+                        sort_expr.evaluate_to_sort_column(&res, EvaluateCtx::empty())
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let orig_columns = sort_columns
                     .iter()

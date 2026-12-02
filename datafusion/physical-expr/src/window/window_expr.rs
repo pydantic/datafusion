@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::any::Any;
 use std::fmt::Debug;
 use std::ops::Range;
@@ -81,7 +82,7 @@ pub trait WindowExpr: Send + Sync + Debug {
     /// Evaluate the window function arguments against the batch and return
     /// array ref, normally the resulting `Vec` is a single element one.
     fn evaluate_args(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>> {
-        evaluate_expressions_to_arrays(&self.expressions(), batch)
+        evaluate_expressions_to_arrays(&self.expressions(), batch, EvaluateCtx::empty())
     }
 
     /// Evaluate the window function values against the batch
@@ -124,7 +125,7 @@ pub trait WindowExpr: Send + Sync + Debug {
     fn order_by_columns(&self, batch: &RecordBatch) -> Result<Vec<SortColumn>> {
         self.order_by()
             .iter()
-            .map(|e| e.evaluate_to_sort_column(batch))
+            .map(|e| e.evaluate_to_sort_column(batch, EvaluateCtx::empty()))
             .collect()
     }
 
@@ -252,8 +253,12 @@ pub trait AggregateWindowExpr: WindowExpr {
         let offset = span.start;
         let batch = batch.slice(offset, span.len());
         let values = self.evaluate_args(&batch)?;
-        let filter_mask_arr =
-            evaluate_expressions_to_arrays(self.filter_expr(), &batch)?.pop();
+        let filter_mask_arr = evaluate_expressions_to_arrays(
+            self.filter_expr(),
+            &batch,
+            EvaluateCtx::empty(),
+        )?
+        .pop();
         let filter_mask = filter_mask_arr
             .as_deref()
             .map(as_boolean_array)
@@ -396,7 +401,7 @@ pub trait AggregateWindowExpr: WindowExpr {
         // Evaluate filter mask once per record batch if present
         let filter_mask_arr: Option<ArrayRef> = match self.filter_expr() {
             Some(expr) => {
-                let value = expr.evaluate(record_batch)?;
+                let value = expr.evaluate(record_batch, EvaluateCtx::empty())?;
                 Some(value.into_array(record_batch.num_rows())?)
             }
             None => None,

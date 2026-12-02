@@ -327,6 +327,7 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod test_utils {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::{collections::HashMap, sync::Arc};
 
     use arrow::{
@@ -386,10 +387,13 @@ pub(crate) mod test_utils {
             &ExecutionProps::new(),
             &PhysicalPlanningContext::default(),
         )?
-        .evaluate(&RecordBatch::try_new(
-            Arc::clone(schema.inner()),
-            vec![Arc::new(list.clone())],
-        )?)?
+        .evaluate(
+            &RecordBatch::try_new(
+                Arc::clone(schema.inner()),
+                vec![Arc::new(list.clone())],
+            )?,
+            EvaluateCtx::empty(),
+        )?
         .into_array(list.len())
     }
 
@@ -419,10 +423,13 @@ pub(crate) mod test_utils {
             &ExecutionProps::new(),
             &PhysicalPlanningContext::default(),
         )?
-        .evaluate(&RecordBatch::try_new(
-            Arc::clone(schema.inner()),
-            vec![Arc::new(list.clone()), Arc::new(number)],
-        )?)?
+        .evaluate(
+            &RecordBatch::try_new(
+                Arc::clone(schema.inner()),
+                vec![Arc::new(list.clone()), Arc::new(number)],
+            )?,
+            EvaluateCtx::empty(),
+        )?
         .into_array(list.len())
     }
 

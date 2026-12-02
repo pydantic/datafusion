@@ -21,6 +21,7 @@
 //!
 //! [`BatchedJoinProcessor`]: super::batched_join_processor::BatchedJoinProcessor
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -814,7 +815,11 @@ impl HashJoinStream {
             }
             Some(Ok(batch)) => {
                 // Precalculate hash values for fetched batch
-                let keys_values = evaluate_expressions_to_arrays(&self.on_right, &batch)?;
+                let keys_values = evaluate_expressions_to_arrays(
+                    &self.on_right,
+                    &batch,
+                    EvaluateCtx::empty(),
+                )?;
 
                 let valid_keys = if let Map::HashMap(_) =
                     self.build_side.try_as_ready()?.left_data.map()
