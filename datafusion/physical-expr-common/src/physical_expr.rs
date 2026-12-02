@@ -8,6 +8,7 @@ use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use crate::evaluate_ctx::EvaluateCtx;
 use crate::utils::scatter;
 
 use arrow::array::{Array, ArrayRef, BooleanArray, new_empty_array};
@@ -137,7 +138,45 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         Ok(self.return_field(input_schema)?.is_nullable())
     }
     /// Evaluate an expression against a RecordBatch
+    ///
+    /// Operators call [`Self::evaluate_with_context`] instead, so that
+    /// expressions can reach per-execution state. An expression that needs
+    /// that state can read the ambient context with
+    /// [`EvaluateCtx::current`] here, and returns an error if there is none.
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue>;
+
+    /// Evaluate an expression against a RecordBatch with a per-execution
+    /// [`EvaluateCtx`].
+    ///
+    /// # For implementers
+    ///
+    /// * A leaf expression that does not need the context does not override
+    ///   this method.
+    /// * A composite expression overrides this method and calls
+    ///   `evaluate_with_context` (or
+    ///   [`Self::evaluate_selection_with_context`]) on its children with the
+    ///   same `ctx`.
+    /// * An expression that needs the context overrides this method and
+    ///   reads its state from `ctx`.
+    ///
+    /// The default implementation installs `ctx` as the ambient context
+    /// (see [`EvaluateCtx::enter`]) and calls [`Self::evaluate`]. This keeps
+    /// composite expressions that do not override this method working on a
+    /// single thread, but explicit forwarding avoids the thread-local access
+    /// and also works across threads.
+    ///
+    /// # For callers
+    ///
+    /// Build `ctx` once per stream from the `TaskContext` with
+    /// `TaskContext::evaluate_ctx`. Use [`EvaluateCtx::empty`] only where no
+    /// execution exists, for example in constant folding.
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        ctx.enter(|| self.evaluate(batch))
+    }
     /// The output field associated with this expression
     fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> {
         Ok(Arc::new(Field::new(
@@ -176,6 +215,24 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         selection: &BooleanArray,
     ) -> Result<ColumnarValue> {
         evaluate_selection_with(self, batch, selection, |b| self.evaluate(b))
+    }
+
+    /// Context-aware variant of [`Self::evaluate_selection`]. See
+    /// [`Self::evaluate_with_context`] for the contract.
+    ///
+    /// The default implementation filters `batch`, calls
+    /// [`Self::evaluate_with_context`] and scatters the result. An expression
+    /// that overrides [`Self::evaluate_selection`] with a faster path
+    /// overrides this method too.
+    fn evaluate_selection_with_context(
+        &self,
+        batch: &RecordBatch,
+        selection: &BooleanArray,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        evaluate_selection_with(self, batch, selection, |b| {
+            self.evaluate_with_context(b, ctx)
+        })
     }
 
     /// Get a list of child PhysicalExpr that provide the input for this expr.
