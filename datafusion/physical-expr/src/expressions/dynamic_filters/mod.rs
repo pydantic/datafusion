@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use parking_lot::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fmt::Display, hash::Hash, sync::Arc};
@@ -100,6 +100,13 @@ impl std::fmt::Debug for DynamicFilterPhysicalExpr {
             .field("nullable", &self.nullable)
             .finish()
     }
+}
+
+/// The value of a [`DynamicFilterPhysicalExpr`] for one run, stored in a
+/// [`RunState`] under the filter's `expression_id`.
+#[derive(Debug, Default)]
+struct DynamicFilterRunValue {
+    expr: RwLock<Option<Arc<dyn PhysicalExpr>>>,
 }
 
 /// Atomic internal state of a [`DynamicFilterPhysicalExpr`].
@@ -433,6 +440,47 @@ impl DynamicFilterPhysicalExpr {
             .await;
     }
 
+    /// Publishes `new_expr` as the value of this filter for the run that owns
+    /// `run_state`.
+    ///
+    /// [`PhysicalExpr::evaluate`] reads this value when its [`EvaluateCtx`]
+    /// carries the same [`RunState`]. Other runs of the same plan do not see
+    /// it, and the plan-level value of [`Self::update`] stays unchanged. Every
+    /// copy made with [`PhysicalExpr::with_new_children`] shares the
+    /// `expression_id` key, so all of them see the value.
+    pub fn update_in_run(
+        &self,
+        run_state: &RunState,
+        new_expr: Arc<dyn PhysicalExpr>,
+    ) -> Result<()> {
+        let id = self.inner.read().expression_id;
+        let Some(slot) = run_state.get_or_insert_with(id, DynamicFilterRunValue::default)
+        else {
+            return internal_err!("RunState entry {id} is not a dynamic filter value");
+        };
+        *slot.expr.write() = Some(new_expr);
+        Ok(())
+    }
+
+    /// Returns the per-run value published by [`Self::update_in_run`], with
+    /// children remapped for this copy of the filter.
+    fn run_value(&self, ctx: &EvaluateCtx) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+        let Some(run_state) = ctx.run_state() else {
+            return Ok(None);
+        };
+        let id = self.inner.read().expression_id;
+        let Some(slot) = run_state.get::<DynamicFilterRunValue>(id) else {
+            return Ok(None);
+        };
+        let Some(expr) = slot.expr.read().clone() else {
+            return Ok(None);
+        };
+        // The remap runs per batch. A production version would cache it per
+        // run, as `current_cache` does for the plan-level value.
+        Self::remap_children(&self.children, self.remapped_children.as_ref(), expr)
+            .map(Some)
+    }
+
     /// Returns `true` if this filter has been marked complete via
     /// [`Self::mark_complete`] or [`Self::update_from`] and will therefore never
     /// change again.
@@ -598,7 +646,10 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
         batch: &arrow::record_batch::RecordBatch,
         ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
-        let current = self.current()?;
+        let current = match self.run_value(ctx)? {
+            Some(expr) => expr,
+            None => self.current()?,
+        };
         #[cfg(test)]
         {
             // Ensure that we are not evaluating after the expression has changed.
@@ -892,6 +943,43 @@ mod test {
     use datafusion_expr::Operator;
 
     use super::*;
+
+    #[test]
+    fn test_update_in_run_is_scoped_to_the_run() {
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        let a = col("a", &schema).unwrap();
+        let filter = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::clone(&a)],
+            lit(true) as Arc<dyn PhysicalExpr>,
+        ));
+        let copy = Arc::clone(&filter)
+            .with_new_children(vec![Arc::clone(&a)])
+            .unwrap();
+        let gt = |v: i32| -> Arc<dyn PhysicalExpr> {
+            Arc::new(BinaryExpr::new(Arc::clone(&a), Operator::Gt, lit(v)))
+        };
+        let run_1 = Arc::new(RunState::new());
+        let run_2 = Arc::new(RunState::new());
+        filter.update_in_run(&run_1, gt(1)).unwrap();
+        filter.update_in_run(&run_2, gt(2)).unwrap();
+
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow::array::Int32Array::from(vec![1, 2, 3]))],
+        )
+        .unwrap();
+        let eval = |ctx: &EvaluateCtx| -> Vec<Option<bool>> {
+            let array = copy.evaluate(&batch, ctx).unwrap().into_array(3).unwrap();
+            arrow::array::AsArray::as_boolean(&array).iter().collect()
+        };
+        let ctx_1 = EvaluateCtx::new().with_run_state(run_1);
+        let ctx_2 = EvaluateCtx::new().with_run_state(run_2);
+        assert_eq!(eval(&ctx_1), vec![Some(false), Some(true), Some(true)]);
+        assert_eq!(eval(&ctx_2), vec![Some(false), Some(false), Some(true)]);
+        // Without a run state the plan-level value applies.
+        assert_eq!(eval(EvaluateCtx::empty()), vec![Some(true); 3]);
+        assert_eq!(format!("{}", filter.current().unwrap()), "true");
+    }
 
     #[test]
     fn test_remap_children() {
