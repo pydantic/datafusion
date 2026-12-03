@@ -577,7 +577,7 @@ impl PhysicalExpr for BinaryExpr {
         use arrow::compute::kernels::numeric::*;
 
         if self.op == Operator::And {
-            return self.evaluate_conjunction(batch);
+            return self.evaluate_conjunction(batch, ctx);
         }
 
         // Evaluate left-hand side expression.
@@ -593,7 +593,8 @@ impl PhysicalExpr for BinaryExpr {
                     return Ok(rhs);
                 }
                 ShortCircuitStrategy::PreSelection { mask, fill_value } => {
-                    return self.evaluate_pre_selection(batch, lhs, &mask, fill_value);
+                    return self
+                        .evaluate_pre_selection(batch, lhs, &mask, fill_value, ctx);
                 }
             }
         }
@@ -607,7 +608,7 @@ impl PhysicalExpr for BinaryExpr {
                 // when some rows are decided and some are not.
                 return match check_short_circuit_for_or(&lhs, true) {
                     ShortCircuitStrategy::PreSelection { mask, fill_value } => {
-                        self.evaluate_pre_selection(batch, lhs, &mask, fill_value)
+                        self.evaluate_pre_selection(batch, lhs, &mask, fill_value, ctx)
                     }
                     _ => Err(e),
                 };
@@ -1203,13 +1204,12 @@ impl BinaryExpr {
         lhs: ColumnarValue,
         mask: &BooleanArray,
         fill_value: bool,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         // Use `filter_record_batch` directly because `evaluate_selection`
         // scatters the RHS back to the original batch length.
         let selection_batch = filter_record_batch(batch, mask)?;
-        let right_ret = self
-            .right
-            .evaluate(&selection_batch, EvaluateCtx::empty())?;
+        let right_ret = self.right.evaluate(&selection_batch, ctx)?;
 
         match &right_ret {
             ColumnarValue::Array(array) => {
@@ -1266,7 +1266,11 @@ impl BinaryExpr {
     /// When at most [`PRE_SELECTION_THRESHOLD`] of original rows remain,
     /// filters before conjuncts that may be costly or fail, so they never see
     /// rows nested evaluation would skip. `NULL` rows stay for a later `false`.
-    fn evaluate_conjunction(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate_conjunction(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         // Keep each filter mask for the final scatter.
         let mut selections = vec![];
         let mut input = Cow::Borrowed(batch);
@@ -1291,7 +1295,7 @@ impl BinaryExpr {
                 selections.push(undecided);
             }
 
-            let value = conjunct.evaluate(&input, EvaluateCtx::empty())?;
+            let value = conjunct.evaluate(&input, ctx)?;
             let so_far =
                 std::mem::replace(&mut result, ColumnarValue::Scalar(ScalarValue::Null));
             result = and_kleene_columnar(so_far, value, input.num_rows())?;

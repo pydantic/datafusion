@@ -342,7 +342,8 @@ impl PhysicalExpr for HigherOrderFunctionExpr {
                             Some(batch.project(&projection)?)
                         },
                         lambda.used_param_indices(),
-                    )))
+                    )
+                    .with_evaluate_ctx(ctx.clone())))
                 }
                 ArgSlot::Value => {
                     let value = arg.evaluate(batch, ctx)?;
