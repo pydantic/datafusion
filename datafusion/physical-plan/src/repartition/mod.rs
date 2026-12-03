@@ -615,6 +615,7 @@ impl RepartitionExecState {
                 // preserve_order depends on partition index to start from 0
                 if preserve_order { 0 } else { i },
                 num_input_partitions,
+                context.evaluate_ctx(),
             ));
 
             // In a separate task, wait for each input to be done
@@ -638,6 +639,7 @@ impl RepartitionExecState {
 pub struct BatchPartitioner {
     state: BatchPartitionerState,
     timer: metrics::Time,
+    eval_ctx: EvaluateCtx,
 }
 
 enum BatchPartitionerState {
@@ -1041,6 +1043,7 @@ impl BatchPartitioner {
                 indices: vec![vec![]; num_partitions],
             },
             timer,
+            eval_ctx: EvaluateCtx::new(),
         })
     }
 
@@ -1067,6 +1070,7 @@ impl BatchPartitioner {
                 next_idx: (input_partition * num_partitions) / num_input_partitions,
             },
             timer,
+            eval_ctx: EvaluateCtx::new(),
         }
     }
 
@@ -1155,6 +1159,7 @@ impl BatchPartitioner {
                 indices: vec![vec![]; num_partitions],
             },
             timer,
+            eval_ctx: EvaluateCtx::new(),
         }
     }
 
@@ -1234,6 +1239,11 @@ impl BatchPartitioner {
     /// ```
     ///
     /// The sync [`partition`](Self::partition) method is implemented on top of this.
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     pub fn partition_iter(
         &mut self,
         batch: RecordBatch,
@@ -1260,7 +1270,7 @@ impl BatchPartitioner {
                     let arrays = evaluate_expressions_to_arrays(
                         exprs.as_slice(),
                         &batch,
-                        EvaluateCtx::empty(),
+                        &self.eval_ctx,
                     )?;
 
                     hash_buffer.clear();
@@ -1300,7 +1310,7 @@ impl BatchPartitioner {
                         let arrays = evaluate_expressions_to_arrays(
                             ordering.iter().map(|e| &e.expr),
                             &batch,
-                            EvaluateCtx::empty(),
+                            &self.eval_ctx,
                         )?;
 
                         for v in indices.iter_mut() {
@@ -1867,6 +1877,7 @@ impl ExecutionPlan for RepartitionExec {
                     MemoryConsumer::new(format!("{name}[Merge {partition}]"))
                         .register(context.memory_pool());
                 StreamingMergeBuilder::new()
+                    .with_evaluate_ctx(context.evaluate_ctx())
                     .with_streams(input_streams)
                     .with_schema(schema_captured)
                     .with_expressions(&sort_exprs.unwrap())
@@ -2285,6 +2296,7 @@ impl RepartitionExec {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     /// Pulls data from the specified input plan, feeding it to the
     /// output partitions based on the desired partitioning
     ///
@@ -2297,6 +2309,7 @@ impl RepartitionExec {
         metrics: RepartitionMetrics,
         input_partition: usize,
         num_input_partitions: usize,
+        eval_ctx: EvaluateCtx,
     ) -> Result<()> {
         let mut partitioner = match (partitioning, range_router) {
             (Partitioning::Range(range_partitioning), Some(router)) => {
@@ -2315,7 +2328,8 @@ impl RepartitionExec {
                 input_partition,
                 num_input_partitions,
             )?,
-        };
+        }
+        .with_evaluate_ctx(eval_ctx);
 
         // While there are still outputs to send to, keep pulling inputs
         let mut batches_until_yield = partitioner.num_partitions();

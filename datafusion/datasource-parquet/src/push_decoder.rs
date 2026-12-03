@@ -22,6 +22,7 @@
 //! The opener constructs both halves and hands the state off to
 //! [`PushDecoderStreamState::into_stream`] for consumption.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -358,6 +359,7 @@ pub(crate) struct RowFilterContext {
     pub(crate) reorder_predicates: bool,
     pub(crate) file_metrics: ParquetFileMetrics,
     pub(crate) max_predicate_cache_size: Option<usize>,
+    pub(crate) eval_ctx: EvaluateCtx,
 }
 
 impl RowFilterContext {
@@ -371,6 +373,7 @@ impl RowFilterContext {
         reorder_predicates: bool,
         file_metrics: ParquetFileMetrics,
         max_predicate_cache_size: Option<usize>,
+        eval_ctx: EvaluateCtx,
     ) -> Option<Self> {
         match prebuild_row_filter_candidates(
             predicate,
@@ -382,6 +385,7 @@ impl RowFilterContext {
                 reorder_predicates,
                 file_metrics,
                 max_predicate_cache_size,
+                eval_ctx,
             }),
             Ok(None) => None,
             Err(e) => {
@@ -410,6 +414,7 @@ impl RowFilterContext {
             self.prebuilt.as_slice(),
             self.reorder_predicates,
             &self.file_metrics,
+            &self.eval_ctx,
         )
     }
 }

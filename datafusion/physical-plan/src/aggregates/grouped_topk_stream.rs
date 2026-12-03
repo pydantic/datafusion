@@ -44,6 +44,7 @@ pub struct GroupedTopKAggregateStream {
     null_group_seen: bool,
     /// Maximum number of rows emitted in a single output batch.
     batch_size: usize,
+    eval_ctx: EvaluateCtx,
 }
 
 impl GroupedTopKAggregateStream {
@@ -98,6 +99,7 @@ impl GroupedTopKAggregateStream {
             priority_map,
             null_group_seen: false,
             batch_size,
+            eval_ctx: context.evaluate_ctx(),
         })
     }
 }
@@ -195,7 +197,7 @@ impl GroupedTopKAggregateStream {
                 self.row_count += batch.num_rows();
                 let group_by_values =
                     self.group_by_metrics.time_group_key_preparation(|| {
-                        evaluate_group_by(&self.group_by, &batch)
+                        evaluate_group_by(&self.group_by, &batch, &self.eval_ctx)
                     })?;
                 assert_eq!(group_by_values.len(), 1, "Exactly 1 group value required");
                 assert_eq!(
@@ -217,7 +219,7 @@ impl GroupedTopKAggregateStream {
                                         evaluate_expressions_to_arrays(
                                             expr,
                                             &batch,
-                                            EvaluateCtx::empty(),
+                                            &self.eval_ctx,
                                         )
                                     })
                                 })

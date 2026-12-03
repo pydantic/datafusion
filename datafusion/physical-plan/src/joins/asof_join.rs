@@ -505,14 +505,15 @@ impl ExecutionPlan for AsOfJoinExec {
             None => self.column_indices.clone(),
         };
         let batch_size = context.session_config().batch_size();
+        let eval_ctx = context.evaluate_ctx();
         let stream = stream::once(async move {
             let mut right_fut = right_fut;
             let right_input = poll_fn(|cx| right_fut.get_shared(cx)).await?;
             let right_stream = right_input.stream()?;
             let stream = AsOfJoinStream::new(
                 Arc::clone(&stream_schema),
-                InputCursor::new(left_stream, left_keys, left_match),
-                InputCursor::new(right_stream, right_keys, right_match),
+                InputCursor::new(left_stream, left_keys, left_match, eval_ctx.clone()),
+                InputCursor::new(right_stream, right_keys, right_match, eval_ctx),
                 match_op,
                 column_indices,
                 batch_size,
@@ -812,6 +813,7 @@ struct Candidate {
 /// Expressions are evaluated once per non-empty batch. `key_batch_id` changes
 /// whenever a new batch is loaded so comparators cannot retain stale arrays.
 struct InputCursor {
+    eval_ctx: EvaluateCtx,
     /// Remaining input batches.
     stream: SendableRecordBatchStream,
     /// Equality expressions evaluated for each batch.
@@ -842,8 +844,10 @@ impl InputCursor {
         stream: SendableRecordBatchStream,
         key_exprs: Vec<PhysicalExprRef>,
         match_expr: PhysicalExprRef,
+        eval_ctx: EvaluateCtx,
     ) -> Self {
         Self {
+            eval_ctx,
             stream,
             key_exprs,
             match_expr,
@@ -891,7 +895,7 @@ impl InputCursor {
                 .key_exprs
                 .iter()
                 .map(|expr| {
-                    expr.evaluate(&batch, EvaluateCtx::empty())?
+                    expr.evaluate(&batch, &self.eval_ctx)?
                         .into_array(batch.num_rows())
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -900,7 +904,7 @@ impl InputCursor {
             self.key_arrays = key_arrays.into();
             let match_array = self
                 .match_expr
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &self.eval_ctx)?
                 .into_array(batch.num_rows())?;
             self.match_validity = match_array.logical_nulls();
             // Arrow's comparator distinguishes -0.0 from +0.0, while SQL does

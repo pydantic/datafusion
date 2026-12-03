@@ -59,6 +59,7 @@ pub(super) struct BatchedJoinProcessorConfig {
     pub(super) right_side_ordered: bool,
     /// Maximum output rows from this processor; `None` means no limit.
     pub(super) fetch: Option<usize>,
+    pub(super) eval_ctx: EvaluateCtx,
 }
 
 /// Joins probe batches against the build map.
@@ -200,7 +201,7 @@ impl BatchedJoinProcessor {
         let keys = evaluate_expressions_to_arrays(
             &self.context.on_right,
             &batch,
-            EvaluateCtx::empty(),
+            &self.context.eval_ctx,
         )?;
         let valid_keys = if matches!(&**self.build.data.map, Map::HashMap(_)) {
             let _timer = self.metrics.join_time.timer();
@@ -421,6 +422,7 @@ impl BatchedJoinProcessor {
                 JoinSide::Left,
                 None,
                 context.kind.join_type(),
+                &context.eval_ctx,
             )?
         } else {
             (build_indices, probe_indices)

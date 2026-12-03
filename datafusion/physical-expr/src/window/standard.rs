@@ -22,6 +22,7 @@ use datafusion_common::utils::evaluate_partition_ranges;
 use datafusion_common::{Result, ScalarValue};
 use datafusion_expr::window_state::{WindowAggState, WindowFrameContext};
 use datafusion_expr::{PartitionEvaluator, WindowFrame};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::sort_expr::PhysicalSortExpr;
 
 /// A window expr that takes the form of a [`StandardWindowFunctionExpr`].
@@ -86,9 +87,10 @@ impl StandardWindowExpr {
         mut evaluator: Box<dyn PartitionEvaluator>,
         batch: &RecordBatch,
         partitions: &[Range<usize>],
+        ctx: &EvaluateCtx,
     ) -> Result<ArrayRef> {
-        let mut values = self.evaluate_args(batch)?;
-        let order_bys = get_orderby_values(self.order_by_columns(batch)?);
+        let mut values = self.evaluate_args(batch, ctx)?;
+        let order_bys = get_orderby_values(self.order_by_columns(batch, ctx)?);
         let ranges =
             calculate_frames(&self.window_frame, &self.order_by, &order_bys, partitions)?;
         values.extend(order_bys);
@@ -122,17 +124,22 @@ impl WindowExpr for StandardWindowExpr {
         &self.order_by
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ArrayRef> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ArrayRef> {
         let mut evaluator = self.expr.create_evaluator()?;
         let num_rows = batch.num_rows();
         if evaluator.uses_window_frame() {
-            self.evaluate_frames(evaluator, batch, std::slice::from_ref(&(0..num_rows)))
+            self.evaluate_frames(
+                evaluator,
+                batch,
+                std::slice::from_ref(&(0..num_rows)),
+                ctx,
+            )
         } else if evaluator.include_rank() {
-            let columns = self.order_by_columns(batch)?;
+            let columns = self.order_by_columns(batch, ctx)?;
             let sort_partition_points = evaluate_partition_ranges(num_rows, &columns)?;
             evaluator.evaluate_all_with_rank(num_rows, &sort_partition_points)
         } else {
-            let values = self.evaluate_args(batch)?;
+            let values = self.evaluate_args(batch, ctx)?;
             evaluator.evaluate_all(&values, num_rows)
         }
     }
@@ -141,6 +148,7 @@ impl WindowExpr for StandardWindowExpr {
         &self,
         batch: &RecordBatch,
         partitions: &[Range<usize>],
+        ctx: &EvaluateCtx,
     ) -> Result<Option<ArrayRef>> {
         let frames_independent = self.frames_independent.get_or_init(|| {
             self.expr.create_evaluator().is_ok_and(|evaluator| {
@@ -154,7 +162,7 @@ impl WindowExpr for StandardWindowExpr {
         let evaluator = self.expr.create_evaluator()?;
         let span = partition_span(partitions);
         let batch = batch.slice(span.start, span.len());
-        self.evaluate_frames(evaluator, &batch, partitions)
+        self.evaluate_frames(evaluator, &batch, partitions, ctx)
             .map(Some)
     }
 
@@ -164,8 +172,9 @@ impl WindowExpr for StandardWindowExpr {
         &self,
         partition_batches: &PartitionBatches,
         window_agg_state: &mut PartitionWindowAggStates,
-        _eval_ctx: &WindowEvalContext<'_>,
+        eval_ctx: &WindowEvalContext<'_>,
     ) -> Result<()> {
+        let ctx = eval_ctx.evaluate_ctx();
         let field = self.expr.field()?;
         let out_type = field.data_type();
         let sort_options = self.order_by.iter().map(|o| o.options).collect::<Vec<_>>();
@@ -197,10 +206,10 @@ impl WindowExpr for StandardWindowExpr {
             let state = &mut window_state.state;
 
             let batch_ref = &partition_batch_state.record_batch;
-            let mut values = self.evaluate_args(batch_ref)?;
+            let mut values = self.evaluate_args(batch_ref, ctx)?;
             let uses_window_frame = evaluator.uses_window_frame();
             let order_bys = if uses_window_frame || evaluator.include_rank() {
-                get_orderby_values(self.order_by_columns(batch_ref)?)
+                get_orderby_values(self.order_by_columns(batch_ref, ctx)?)
             } else {
                 vec![]
             };

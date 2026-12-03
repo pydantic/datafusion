@@ -7,6 +7,7 @@
 use crate::metrics::BaselineMetrics;
 use crate::{EmptyRecordBatchStream, SpillManager};
 use arrow::array::RecordBatch;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{Debug, Formatter};
 use std::mem;
 use std::pin::Pin;
@@ -147,6 +148,7 @@ impl FanInHeadroom {
 ///    wider than the budget), the merge surfaces `ResourcesExhausted` instead of looping
 ///    forever.
 pub(crate) struct MultiLevelMergeBuilder {
+    eval_ctx: EvaluateCtx,
     spill_manager: SpillManager,
     schema: SchemaRef,
     /// Sorted runs still to be merged. Each run is paired with the batch-size limit a
@@ -218,7 +220,13 @@ impl MultiLevelMergeBuilder {
             size_intermediate_merges: false,
             enable_round_robin_tie_breaker,
             fetch,
+            eval_ctx: EvaluateCtx::new(),
         }
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     pub(super) fn with_merge_pool(mut self, pool: Option<Arc<MergeMemoryPool>>) -> Self {
@@ -575,7 +583,8 @@ impl MultiLevelMergeBuilder {
             })
             .with_round_robin_tie_breaker(self.enable_round_robin_tie_breaker)
             .with_streams(streams)
-            .with_max_batch_bytes(self.max_batch_bytes);
+            .with_max_batch_bytes(self.max_batch_bytes)
+            .with_evaluate_ctx(self.eval_ctx.clone());
 
         if !all_in_memory {
             // Don't track memory used by this stream as we reserve that memory by worst case sceneries

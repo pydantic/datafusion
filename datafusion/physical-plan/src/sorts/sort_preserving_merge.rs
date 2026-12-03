@@ -370,6 +370,7 @@ impl ExecutionPlan for SortPreservingMergeExec {
                 );
 
                 let result = StreamingMergeBuilder::new()
+                    .with_evaluate_ctx(context.evaluate_ctx())
                     .with_streams(receivers)
                     .with_schema(schema)
                     .with_expressions(&self.expr)

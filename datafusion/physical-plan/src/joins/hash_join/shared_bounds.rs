@@ -1372,7 +1372,7 @@ mod tests {
         )
         .unwrap();
         let matched = current_expr(acc)
-            .evaluate(&probe)
+            .evaluate(&probe, datafusion_physical_expr::EvaluateCtx::empty())
             .unwrap()
             .into_array(keys.len())
             .unwrap();
@@ -1592,7 +1592,9 @@ mod tests {
                 9, 10, 19, 20, 21, 29, 30, 31,
             ]))],
         )?;
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, datafusion_physical_expr::EvaluateCtx::empty())?
+            .into_array(batch.num_rows())?;
         let result = result
             .as_any()
             .downcast_ref::<BooleanArray>()

@@ -3419,6 +3419,7 @@ pub(crate) fn max_duplicate_ordinal(groups: &[Vec<bool>]) -> usize {
 pub fn evaluate_group_by(
     group_by: &PhysicalGroupBy,
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<Vec<ArrayRef>>> {
     let max_ordinal = max_duplicate_ordinal(&group_by.groups);
     let mut ordinal_per_pattern: HashMap<&[bool], usize> =
@@ -3426,12 +3427,12 @@ pub fn evaluate_group_by(
     let exprs = evaluate_expressions_to_arrays(
         group_by.expr.iter().map(|(expr, _)| expr),
         batch,
-        EvaluateCtx::empty(),
+        ctx,
     )?;
     let null_exprs = evaluate_expressions_to_arrays(
         group_by.null_expr.iter().map(|(expr, _)| expr),
         batch,
-        EvaluateCtx::empty(),
+        ctx,
     )?;
 
     group_by

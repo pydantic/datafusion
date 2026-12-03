@@ -34,6 +34,7 @@ use datafusion_physical_expr_adapter::rewrite::rewrite_input_file_name_in_projec
 use datafusion_physical_expr_adapter::{
     replace_columns_with_literals, replace_columns_with_literals_keeping_metadata,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
@@ -302,6 +303,8 @@ pub(super) struct ParquetMorselizer {
     pub reverse_rows: bool,
     /// Pool charged for the row group a `reverse_rows` scan buffers.
     pub memory_pool: Option<Arc<dyn MemoryPool>>,
+    /// Context for evaluating the pushed down predicate.
+    pub eval_ctx: EvaluateCtx,
     /// Optional sort order used to reorder row groups by their min/max statistics.
     pub sort_order_for_reorder: Option<LexOrdering>,
     /// Per-scan virtual-column state (validation already performed). `None`
@@ -494,6 +497,7 @@ struct PreparedParquetOpen {
     reverse_row_groups: bool,
     reverse_rows: bool,
     memory_pool: Option<Arc<dyn MemoryPool>>,
+    eval_ctx: EvaluateCtx,
     sort_order_for_reorder: Option<LexOrdering>,
     preserve_order: bool,
     #[cfg(feature = "parquet_encryption")]
@@ -569,6 +573,7 @@ impl DecoderReadPlans {
                 prepared.reorder_predicates,
                 prepared.file_metrics.clone(),
                 prepared.max_predicate_cache_size,
+                prepared.eval_ctx.clone(),
             )
         });
         Ok(Self {
@@ -1003,6 +1008,7 @@ impl ParquetMorselizer {
             reverse_row_groups: self.reverse_row_groups,
             reverse_rows: self.reverse_rows,
             memory_pool: self.memory_pool.clone(),
+            eval_ctx: self.eval_ctx.clone(),
             sort_order_for_reorder: self.sort_order_for_reorder.clone(),
             preserve_order: self.preserve_order,
             #[cfg(feature = "parquet_encryption")]
@@ -2715,6 +2721,7 @@ mod test {
                 reverse_row_groups: self.reverse_row_groups,
                 reverse_rows: self.reverse_rows,
                 memory_pool: self.memory_pool.clone(),
+                eval_ctx: EvaluateCtx::new(),
                 sort_order_for_reorder: None,
                 virtual_state,
             })

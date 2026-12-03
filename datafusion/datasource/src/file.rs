@@ -4,6 +4,7 @@
 
 //! Common behaviors that every file format needs to implement
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::any::Any;
 use std::fmt;
 use std::fmt::Formatter;
@@ -104,6 +105,17 @@ pub trait FileSource: Any + Send + Sync {
         &self,
         _memory_pool: &Arc<dyn MemoryPool>,
     ) -> Option<Arc<dyn FileSource>> {
+        None
+    }
+
+    /// Returns a copy of this source that evaluates the expressions it
+    /// applies while scanning (such as a pushed down predicate) with `ctx`,
+    /// or `None` (the default) when the source evaluates no expressions.
+    ///
+    /// Called with [`TaskContext::evaluate_ctx`] before the scan is opened.
+    ///
+    /// [`TaskContext::evaluate_ctx`]: datafusion_execution::TaskContext::evaluate_ctx
+    fn with_evaluate_ctx(&self, _ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
         None
     }
 

@@ -125,6 +125,7 @@ pub struct TopK {
     /// to be greater (by byte order, after row conversion) than the top K,
     /// which means the top K won't change and the computation can be finished early.
     pub(crate) finished: bool,
+    eval_ctx: EvaluateCtx,
 }
 
 /// For more background, please also see the [Dynamic Filters: Passing Information Between Operators During Execution for 25x Faster Queries blog]
@@ -262,11 +263,12 @@ impl<'a> TopKHeapBoundary<'a> {
     fn threshold_values(
         &self,
         sort_exprs: &[PhysicalSortExpr],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<ScalarValue>> {
         let mut scalar_values = Vec::with_capacity(sort_exprs.len());
         let row = self.batch.slice(self.row.index, 1);
         for sort_expr in sort_exprs {
-            let value = sort_expr.expr.evaluate(&row, EvaluateCtx::empty())?;
+            let value = sort_expr.expr.evaluate(&row, ctx)?;
 
             let scalar = match value {
                 ColumnarValue::Scalar(scalar) => scalar,
@@ -398,7 +400,13 @@ impl TopK {
             common_sort_prefix: Arc::from(common_sort_prefix),
             finished: false,
             filter,
+            eval_ctx: EvaluateCtx::new(),
         })
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     /// Insert `batch`, remembering if any of its values are among
@@ -412,7 +420,7 @@ impl TopK {
 
         // If a filter is provided, update it with the new rows
         let filter = self.filter.read().expr.current()?;
-        let filtered = filter.evaluate(&batch, EvaluateCtx::empty())?;
+        let filtered = filter.evaluate(&batch, &self.eval_ctx)?;
         let num_rows = batch.num_rows();
         let array = filtered.into_array(num_rows)?;
         let mut filter = array.as_boolean().clone();
@@ -428,7 +436,7 @@ impl TopK {
             .expr
             .iter()
             .map(|expr| {
-                let value = expr.expr.evaluate(&batch, EvaluateCtx::empty())?;
+                let value = expr.expr.evaluate(&batch, &self.eval_ctx)?;
                 value.into_array(num_rows)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -575,7 +583,7 @@ impl TopK {
         let boundary = self.heap_boundary(boundary_row.row)?;
 
         // Extract scalar values BEFORE acquiring lock to reduce critical section
-        let thresholds = boundary.threshold_values(&self.expr)?;
+        let thresholds = boundary.threshold_values(&self.expr, &self.eval_ctx)?;
 
         // Build the filter expression OUTSIDE any synchronization
         let predicate = Self::build_filter_expression(&self.expr, &thresholds)?;
@@ -826,11 +834,7 @@ impl TopK {
         let prefix_columns: Vec<ArrayRef> = self
             .common_sort_prefix
             .iter()
-            .map(|expr| {
-                expr.expr
-                    .evaluate(&row, EvaluateCtx::empty())?
-                    .into_array(1)
-            })
+            .map(|expr| expr.expr.evaluate(&row, &self.eval_ctx)?.into_array(1))
             .collect::<Result<_>>()?;
 
         prefix_converter.append(scratch, &prefix_columns)?;
@@ -852,6 +856,7 @@ impl TopK {
             common_sort_prefix: _,
             finished: _,
             filter,
+            eval_ctx: _,
         } = self;
         let _timer = metrics.baseline.elapsed_compute().timer(); // time updated on drop
 
@@ -1760,6 +1765,7 @@ pub(crate) fn partitioned_topk_output_schema(
 /// the retention rule — differs, so each operator writes its own row loop over
 /// these fields between the two calls.
 struct PartitionedTopKCore<S> {
+    eval_ctx: EvaluateCtx,
     /// The schema `emit` produces: the input's columns, plus the ranking
     /// column when [`Self::emit_ranks`] is set.
     output_schema: SchemaRef,
@@ -1875,6 +1881,7 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
             .empty_rows(batch_size, ESTIMATED_BYTES_PER_ROW * batch_size);
 
         Ok(Self {
+            eval_ctx: EvaluateCtx::new(),
             emit_ranks: ranked_schema.is_some(),
             output_schema: ranked_schema.unwrap_or_else(|| Arc::clone(schema)),
             metrics: TopKMetrics::new(metrics, partition_id),
@@ -1906,7 +1913,7 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
             .partition_exprs
             .iter()
             .map(|e| {
-                e.evaluate(batch, EvaluateCtx::empty())
+                e.evaluate(batch, &self.eval_ctx)
                     .and_then(|v| v.into_array(num_rows))
             })
             .collect::<Result<_>>()?;
@@ -1919,7 +1926,7 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
             .iter()
             .map(|e| {
                 e.expr
-                    .evaluate(batch, EvaluateCtx::empty())
+                    .evaluate(batch, &self.eval_ctx)
                     .and_then(|v| v.into_array(num_rows))
             })
             .collect::<Result<_>>()?;
@@ -2042,6 +2049,11 @@ pub(crate) struct PartitionedTopK {
 }
 
 impl PartitionedTopK {
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.core.eval_ctx = eval_ctx;
+        self
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn try_new(
         partition_id: usize,
@@ -2435,6 +2447,11 @@ pub(crate) struct PartitionedTopKRank {
 }
 
 impl PartitionedTopKRank {
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.core.eval_ctx = eval_ctx;
+        self
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn try_new(
         partition_id: usize,
@@ -2777,6 +2794,7 @@ impl DenseRankPartitionState {
 ///     row count is added to the `row_replacements` metric.
 ///   - `ob_key >= max` → drop the whole run; no map mutation.
 pub(crate) struct PartitionedTopKDenseRank {
+    eval_ctx: EvaluateCtx,
     metrics: TopKMetrics,
     reservation: MemoryReservation,
     /// ORDER BY expressions (excludes PARTITION BY).
@@ -2825,6 +2843,11 @@ pub(crate) struct PartitionedTopKDenseRank {
 }
 
 impl PartitionedTopKDenseRank {
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     /// `ranked_schema` is as for [`PartitionedTopKCore::try_new`].
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn try_new(
@@ -2854,6 +2877,7 @@ impl PartitionedTopKDenseRank {
             .empty_rows(batch_size, ESTIMATED_BYTES_PER_ROW * batch_size);
 
         Ok(Self {
+            eval_ctx: EvaluateCtx::new(),
             emit_ranks: ranked_schema.is_some(),
             output_schema: ranked_schema.unwrap_or_else(|| Arc::clone(schema)),
             metrics: TopKMetrics::new(metrics, partition_id),
@@ -2899,7 +2923,7 @@ impl PartitionedTopKDenseRank {
             .partition_exprs
             .iter()
             .map(|e| {
-                e.evaluate(batch, EvaluateCtx::empty())
+                e.evaluate(batch, &self.eval_ctx)
                     .and_then(|v| v.into_array(num_rows))
             })
             .collect::<Result<_>>()?;
@@ -2931,7 +2955,7 @@ impl PartitionedTopKDenseRank {
             .iter()
             .map(|e| {
                 e.expr
-                    .evaluate(batch, EvaluateCtx::empty())
+                    .evaluate(batch, &self.eval_ctx)
                     .and_then(|v| v.into_array(num_rows))
             })
             .collect::<Result<_>>()?;
@@ -3088,6 +3112,7 @@ impl PartitionedTopKDenseRank {
             store,
             k: _,
             batch_size,
+            eval_ctx: _,
         } = self;
         let _timer = metrics.baseline.elapsed_compute().timer();
 

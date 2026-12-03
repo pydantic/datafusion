@@ -7,6 +7,7 @@ use arrow::compute::concat;
 use arrow::datatypes::{Schema, SchemaBuilder};
 use arrow::record_batch::RecordBatch;
 use datafusion_common::Result;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::window::WindowExpr;
 use std::ops::Range;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ pub(crate) fn compute_window_aggregates(
     batch: &RecordBatch,
     partitions: &[Range<usize>],
     batch_size: usize,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     // The arrays to concatenate for each expression
     let mut results = vec![vec![]; window_expr.len()];
@@ -46,7 +48,7 @@ pub(crate) fn compute_window_aggregates(
         declined.clear();
         for (idx, expr) in window_expr.iter().enumerate() {
             let result = if run.len() > 1 {
-                expr.evaluate_partitions(batch, run)?
+                expr.evaluate_partitions(batch, run, ctx)?
             } else {
                 None
             };
@@ -61,7 +63,7 @@ pub(crate) fn compute_window_aggregates(
         for range in run {
             let partition = batch.slice(range.start, range.len());
             for &idx in &declined {
-                results[idx].push(window_expr[idx].evaluate(&partition)?);
+                results[idx].push(window_expr[idx].evaluate(&partition, ctx)?);
             }
         }
     }

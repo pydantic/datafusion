@@ -90,6 +90,7 @@ pub(super) struct ClassicPWMJStream {
     // creating the buffered side which happens before initializing
     // `PiecewiseMergeJoinStream`
     pub on_streamed: PhysicalExprRef,
+    eval_ctx: EvaluateCtx,
     // Type of join
     pub join_type: JoinType,
     // Comparison operator
@@ -146,10 +147,12 @@ impl ClassicPWMJStream {
         sort_option: SortOptions,
         join_metrics: BuildProbeJoinMetrics,
         batch_size: usize,
+        eval_ctx: EvaluateCtx,
     ) -> Self {
         Self {
             schema: Arc::clone(&schema),
             on_streamed,
+            eval_ctx,
             join_type,
             operator,
             streamed_schema: streamed.schema(),
@@ -245,7 +248,7 @@ impl ClassicPWMJStream {
                 // Evaluate the streamed physical expression on the stream batch
                 let stream_values: ArrayRef = self
                     .on_streamed
-                    .evaluate(&batch, EvaluateCtx::empty())?
+                    .evaluate(&batch, &self.eval_ctx)?
                     .into_array(batch.num_rows())?;
 
                 self.join_metrics.input_batches.add(1);

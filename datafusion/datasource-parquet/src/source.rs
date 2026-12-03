@@ -3,6 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 //! ParquetSource implementation for reading parquet files
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::sync::Arc;
@@ -319,6 +320,8 @@ pub struct ParquetSource {
     /// Pool charged for the row group a `reverse_rows` scan buffers. Set by
     /// [`FileSource::with_memory_pool`] when the scan is opened.
     memory_pool: Option<Arc<dyn MemoryPool>>,
+    /// Set by [`FileSource::with_evaluate_ctx`] when the scan is opened.
+    eval_ctx: EvaluateCtx,
     /// Sort order driving `PreparedAccessPlan::reorder_by_statistics`
     /// in the opener.
     sort_order_for_reorder: Option<LexOrdering>,
@@ -350,6 +353,7 @@ impl ParquetSource {
             reverse_row_groups: false,
             reverse_rows: false,
             memory_pool: None,
+            eval_ctx: EvaluateCtx::new(),
             sort_order_for_reorder: None,
         }
     }
@@ -661,6 +665,7 @@ impl FileSource for ParquetSource {
             reverse_row_groups: self.reverse_row_groups,
             reverse_rows: self.reverse_rows,
             memory_pool: self.memory_pool.clone(),
+            eval_ctx: self.eval_ctx.clone(),
             sort_order_for_reorder: self.sort_order_for_reorder.clone(),
             virtual_state,
         }))
@@ -720,6 +725,16 @@ impl FileSource for ParquetSource {
         }
         let mut conf = self.clone();
         conf.memory_pool = Some(Arc::clone(memory_pool));
+        Some(Arc::new(conf))
+    }
+
+    /// Only a pushed down predicate is evaluated while scanning.
+    fn with_evaluate_ctx(&self, ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
+        if !self.pushdown_filters() || self.predicate.is_none() {
+            return None;
+        }
+        let mut conf = self.clone();
+        conf.eval_ctx = ctx.clone();
         Some(Arc::new(conf))
     }
 
@@ -1166,6 +1181,7 @@ impl FileSource for ParquetSource {
             reverse_rows,
             // Runtime only: set when the scan is opened.
             memory_pool: _,
+            eval_ctx: _,
             sort_order_for_reorder,
         } = self;
 

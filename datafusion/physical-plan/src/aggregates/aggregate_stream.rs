@@ -70,6 +70,7 @@ struct AggregateStreamInner {
     // ==== Execution Resources ====
     baseline_metrics: BaselineMetrics,
     reservation: MemoryReservation,
+    eval_ctx: EvaluateCtx,
 }
 
 impl AggregateStreamInner {
@@ -378,6 +379,7 @@ impl AggregateStream {
             reservation,
             finished: false,
             agg_dyn_filter_state: maybe_dynamic_filter,
+            eval_ctx: context.evaluate_ctx(),
         };
 
         let stream = futures::stream::unfold(inner, |mut this| async move {
@@ -415,6 +417,7 @@ impl AggregateStream {
                                 &mut this.filters,
                                 &this.aggregate_argument_metrics,
                                 &this.aggregate_accumulator_metrics,
+                                &this.eval_ctx,
                             )
                         };
 
@@ -491,6 +494,7 @@ impl RecordBatchStream for AggregateStream {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 /// Perform group-by aggregation for the given [`RecordBatch`].
 ///
 /// If successful, this returns the additional number of bytes that were allocated during this process.
@@ -504,6 +508,7 @@ fn aggregate_batch(
     filters: &mut [Option<AggregateFilter>],
     aggregate_argument_metrics: &AggregateArgumentMetrics,
     aggregate_accumulator_metrics: &AggregateAccumulatorMetrics,
+    eval_ctx: &EvaluateCtx,
 ) -> Result<usize> {
     let mut allocated = 0usize;
 
@@ -524,7 +529,7 @@ fn aggregate_batch(
             let values = aggregate_argument_metrics.time(index, || {
                 let batch = match filter {
                     Some(filter) => {
-                        let selection = filter.evaluate(batch, EvaluateCtx::empty())?;
+                        let selection = filter.evaluate(batch, eval_ctx)?;
                         filter.selected_batch(batch, &selection)?
                     }
                     None => Some(Cow::Borrowed(batch)),
@@ -532,7 +537,7 @@ fn aggregate_batch(
                 arguments
                     .iter_mut()
                     .map(|argument| match &batch {
-                        Some(batch) => argument.evaluate(batch.as_ref()),
+                        Some(batch) => argument.evaluate(batch.as_ref(), eval_ctx),
                         None => Ok(argument.null_array(0)),
                     })
                     .collect::<Result<Vec<_>>>()

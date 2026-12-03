@@ -189,6 +189,7 @@ impl HashJoinExec {
             None,
             count,
             BuildMode::Prepared,
+            EvaluateCtx::new(),
         )
         .await?;
         Ok(Arc::new(PreparedHashJoinBuild {

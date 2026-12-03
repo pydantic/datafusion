@@ -1490,6 +1490,7 @@ pub(crate) fn apply_join_filter_to_indices(
     build_side: JoinSide,
     max_intermediate_size: Option<usize>,
     join_type: JoinType,
+    ctx: &EvaluateCtx,
 ) -> Result<(UInt64Array, UInt32Array)> {
     if build_indices.is_empty() && probe_indices.is_empty() {
         return Ok((build_indices, probe_indices));
@@ -1515,7 +1516,7 @@ pub(crate) fn apply_join_filter_to_indices(
             )?;
             let filter_result = filter
                 .expression()
-                .evaluate(&intermediate_batch, EvaluateCtx::empty())?
+                .evaluate(&intermediate_batch, ctx)?
                 .into_array(intermediate_batch.num_rows())?;
             filter_results.push(filter_result);
         }
@@ -1539,7 +1540,7 @@ pub(crate) fn apply_join_filter_to_indices(
 
         filter
             .expression()
-            .evaluate(&intermediate_batch, EvaluateCtx::empty())?
+            .evaluate(&intermediate_batch, ctx)?
             .into_array(intermediate_batch.num_rows())?
     };
 
@@ -2439,9 +2440,10 @@ pub fn update_hash(
     deleted_offset: usize,
     fifo_hashmap: bool,
     null_equality: NullEquality,
+    ctx: &EvaluateCtx,
 ) -> Result<()> {
     // evaluate the keys
-    let keys_values = evaluate_expressions_to_arrays(on, batch, EvaluateCtx::empty())?;
+    let keys_values = evaluate_expressions_to_arrays(on, batch, ctx)?;
     update_hash_from_values(
         &keys_values,
         hash_map,
@@ -3066,6 +3068,7 @@ mod tests {
             0,
             true,
             NullEquality::NullEqualsNothing,
+            EvaluateCtx::empty(),
         )?;
         // NULL keys can never match under NullEqualsNothing, so they must not
         // be inserted into the map. Assert row indices rather than map length:
@@ -3084,6 +3087,7 @@ mod tests {
             0,
             true,
             NullEquality::NullEqualsNull,
+            EvaluateCtx::empty(),
         )?;
         // Under NullEqualsNull, NULL keys can match, so the build-side NULL
         // rows must be present in the map.
@@ -3124,6 +3128,7 @@ mod tests {
                 0,
                 true,
                 NullEquality::NullEqualsNothing,
+                EvaluateCtx::empty(),
             )?;
             let (mut input_indices, mut match_indices, mut pairs) =
                 (vec![], vec![], vec![]);

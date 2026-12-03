@@ -106,6 +106,7 @@ pub(crate) struct DatafusionArrowPredicate {
     rows_matched: metrics::Count,
     /// how long was spent evaluating this predicate
     time: metrics::Time,
+    eval_ctx: EvaluateCtx,
 }
 
 impl DatafusionArrowPredicate {
@@ -130,6 +131,7 @@ impl DatafusionArrowPredicate {
             rows_pruned,
             rows_matched,
             time,
+            eval_ctx: EvaluateCtx::new(),
         })
     }
 }
@@ -144,7 +146,7 @@ impl ArrowPredicate for DatafusionArrowPredicate {
         let mut timer = self.time.timer();
 
         self.physical_expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &self.eval_ctx)
             .and_then(|v| v.into_array(batch.num_rows()))
             .and_then(|array| {
                 let bool_arr = as_boolean_array(&array)?.clone();
@@ -429,6 +431,7 @@ pub fn build_row_filter(
         &prebuilt,
         reorder_predicates,
         file_metrics,
+        EvaluateCtx::empty(),
     )))
 }
 
@@ -522,6 +525,7 @@ pub(crate) fn row_filter_from_prebuilt(
     prebuilt: &[PrebuiltRowFilterCandidate],
     reorder_predicates: bool,
     file_metrics: &ParquetFileMetrics,
+    eval_ctx: &EvaluateCtx,
 ) -> RowFilter {
     let rows_pruned = &file_metrics.pushdown_rows_pruned;
     let rows_matched = &file_metrics.pushdown_rows_matched;
@@ -552,6 +556,7 @@ pub(crate) fn row_filter_from_prebuilt(
                 rows_pruned: predicate_rows_pruned,
                 rows_matched: predicate_rows_matched,
                 time: time.clone(),
+                eval_ctx: eval_ctx.clone(),
             }) as Box<dyn ArrowPredicate>
         })
         .collect();

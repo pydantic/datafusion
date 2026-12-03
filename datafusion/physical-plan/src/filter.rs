@@ -773,6 +773,7 @@ impl ExecutionPlan for FilterExec {
         Ok(Box::pin(FilterExecStream {
             schema: self.schema(),
             predicate: Arc::clone(&self.predicate),
+            eval_ctx: context.evaluate_ctx(),
             input: self.input.execute(partition, context)?,
             metrics,
             projection: self.projection.clone(),
@@ -1943,6 +1944,7 @@ struct FilterExecStream {
     projection: Option<ProjectionRef>,
     /// Batch coalescer to combine small batches
     batch_coalescer: LimitedBatchCoalescer,
+    eval_ctx: EvaluateCtx,
 }
 
 /// The metrics for `FilterExec`
@@ -2031,7 +2033,7 @@ impl Stream for FilterExecStream {
                 Some(Ok(batch)) => {
                     let timer = elapsed_compute.timer();
                     let status = self.predicate.as_ref()
-                        .evaluate(&batch, EvaluateCtx::empty())
+                        .evaluate(&batch, &self.eval_ctx)
                         .and_then(|v| v.into_array(batch.num_rows()))
                         .and_then(|array| {
                             Ok(match self.projection.as_ref()  {

@@ -169,6 +169,7 @@ pub struct RowCursorStream {
     /// buffer the `RowValues` returned for a partition, since the old
     /// `Arc<Rows>` must be dropped before that partition can be polled again.
     rows: ReusableRows,
+    eval_ctx: EvaluateCtx,
 }
 
 impl RowCursorStream {
@@ -200,7 +201,13 @@ impl RowCursorStream {
                 reserved_sizes: vec![0; stream_count],
                 reservation: rows_reservation,
             },
+            eval_ctx: EvaluateCtx::new(),
         })
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     fn convert_batch(
@@ -211,7 +218,7 @@ impl RowCursorStream {
         let cols = evaluate_expressions_to_arrays(
             &self.column_expressions,
             batch,
-            EvaluateCtx::empty(),
+            &self.eval_ctx,
         )?;
 
         // At this point, ownership should of this Rows should be unique
@@ -269,6 +276,7 @@ pub struct FieldCursorStream<T: CursorArray> {
     /// Create new reservations for each array
     reservation: MemoryReservation,
     phantom: PhantomData<fn(T) -> T>,
+    eval_ctx: EvaluateCtx,
 }
 
 impl<T: CursorArray> std::fmt::Debug for FieldCursorStream<T> {
@@ -291,11 +299,17 @@ impl<T: CursorArray> FieldCursorStream<T> {
             streams: FusedStreams(streams),
             reservation,
             phantom: Default::default(),
+            eval_ctx: EvaluateCtx::new(),
         }
     }
 
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     fn convert_batch(&mut self, batch: &RecordBatch) -> Result<ArrayValues<T::Values>> {
-        let value = self.sort.expr.evaluate(batch, EvaluateCtx::empty())?;
+        let value = self.sort.expr.evaluate(batch, &self.eval_ctx)?;
         let array = value.into_array(batch.num_rows())?;
         let size_in_mem = array.get_buffer_memory_size();
         let array = array.as_any().downcast_ref::<T>().expect("field values");
@@ -355,6 +369,7 @@ pub(crate) struct IncrementalSortIterator {
     /// Row sizes of `batch`, measured with `indices` when `max_batch_bytes` is set
     row_sizes: Option<SpilledRowSizes>,
     cursor: usize,
+    eval_ctx: EvaluateCtx,
 }
 
 impl IncrementalSortIterator {
@@ -371,7 +386,13 @@ impl IncrementalSortIterator {
             cursor: 0,
             indices: None,
             row_sizes: None,
+            eval_ctx: EvaluateCtx::new(),
         }
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     /// Also limits each chunk to `max_batch_bytes`, by the size its rows take
@@ -423,9 +444,7 @@ impl Iterator for IncrementalSortIterator {
                 let sort_columns = match self
                     .expressions
                     .iter()
-                    .map(|expr| {
-                        expr.evaluate_to_sort_column(&self.batch, EvaluateCtx::empty())
-                    })
+                    .map(|expr| expr.evaluate_to_sort_column(&self.batch, &self.eval_ctx))
                     .collect::<Result<Vec<_>>>()
                 {
                     Ok(cols) => cols,

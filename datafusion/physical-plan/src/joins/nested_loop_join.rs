@@ -775,6 +775,7 @@ impl ExecutionPlan for NestedLoopJoinExec {
             metrics,
             batch_size,
             spill_state,
+            context.evaluate_ctx(),
         )))
     }
 
@@ -1982,6 +1983,7 @@ impl RightExistenceProbe {
         left: &LogicalBatch,
         start: usize,
         batch_size: usize,
+        ctx: &EvaluateCtx,
     ) -> Result<usize> {
         let candidate_rows = self.candidates.num_rows();
         let rows_per_range = batch_size / candidate_rows;
@@ -1998,6 +2000,7 @@ impl RightExistenceProbe {
                 left.row(start)?,
                 &self.candidates,
                 filter,
+                ctx,
             )?,
             Some(filter) => {
                 let left_indices = left.row_indices(
@@ -2013,6 +2016,7 @@ impl RightExistenceProbe {
                     &left_indices,
                     &right_indices,
                     filter,
+                    ctx,
                 )?
             }
             None => {
@@ -2202,6 +2206,7 @@ pub(crate) struct NestedLoopJoinStream {
     /// probing (which would otherwise let a partition emit spurious NULL-padded
     /// unmatched-left rows early).
     is_unmatched_left_emitter: bool,
+    eval_ctx: EvaluateCtx,
 }
 
 pub(crate) struct NestedLoopJoinMetrics {
@@ -2519,6 +2524,7 @@ impl NestedLoopJoinStream {
         metrics: NestedLoopJoinMetrics,
         batch_size: usize,
         spill_state: SpillState,
+        eval_ctx: EvaluateCtx,
     ) -> Self {
         Self {
             output_schema: Arc::clone(&schema),
@@ -2544,6 +2550,7 @@ impl NestedLoopJoinStream {
             should_track_unmatched_right: need_produce_right_in_final(join_type),
             spill_state,
             is_unmatched_left_emitter: false,
+            eval_ctx,
         }
     }
 
@@ -3337,8 +3344,12 @@ impl NestedLoopJoinStream {
                 // EmitRightUnmatched merges these original-row matches across chunks.
                 return Ok(false);
             }
-            self.left_probe_idx +=
-                probe.probe(left_data.batch(), self.left_probe_idx, self.batch_size)?;
+            self.left_probe_idx += probe.probe(
+                left_data.batch(),
+                self.left_probe_idx,
+                self.batch_size,
+                &self.eval_ctx,
+            )?;
             return Ok(true);
         }
         let right_batch = self
@@ -3477,6 +3488,7 @@ impl NestedLoopJoinStream {
                 &left_indices,
                 &right_indices,
                 filter,
+                &self.eval_ctx,
             )?
         } else {
             // No filter: all pairs match
@@ -3610,7 +3622,7 @@ impl NestedLoopJoinStream {
 
         let left_row = left_data.batch().row(l_index)?;
         let cur_right_bitmap = if let Some(filter) = &self.join_filter {
-            apply_filter_to_row_join_batch(left_row, right_batch, filter)?
+            apply_filter_to_row_join_batch(left_row, right_batch, filter, &self.eval_ctx)?
         } else {
             BooleanArray::new(BooleanBuffer::new_set(right_row_count), None)
         };
@@ -3862,6 +3874,7 @@ fn apply_filter_to_indices(
     left_indices: &RowIndices,
     right_indices: &UInt32Array,
     filter: &JoinFilter,
+    ctx: &EvaluateCtx,
 ) -> Result<BooleanArray> {
     let columns = filter
         .column_indices()
@@ -3886,7 +3899,7 @@ fn apply_filter_to_indices(
     )?;
     let result = filter
         .expression()
-        .evaluate(&intermediate, EvaluateCtx::empty())?
+        .evaluate(&intermediate, ctx)?
         .into_array(intermediate.num_rows())?;
     Ok(boolean_mask_from_filter(as_boolean_array(&result)?))
 }
@@ -3898,6 +3911,7 @@ fn apply_filter_to_row_join_batch(
     left_row: BatchRow<'_>,
     right_batch: &RecordBatch,
     filter: &JoinFilter,
+    ctx: &EvaluateCtx,
 ) -> Result<BooleanArray> {
     debug_assert!(right_batch.num_rows() != 0);
 
@@ -3922,7 +3936,7 @@ fn apply_filter_to_row_join_batch(
 
     let filter_result = filter
         .expression()
-        .evaluate(&intermediate_batch, EvaluateCtx::empty())?
+        .evaluate(&intermediate_batch, ctx)?
         .into_array(intermediate_batch.num_rows())?;
     let filter_arr = as_boolean_array(&filter_result)?;
 
@@ -4853,6 +4867,7 @@ pub(crate) mod tests {
             metrics,
             1024,
             spill_state,
+            EvaluateCtx::new(),
         );
 
         let start = Instant::now();
@@ -5365,6 +5380,7 @@ pub(crate) mod tests {
             NestedLoopJoinMetrics::new(&ExecutionPlanMetricsSet::new(), 0),
             65,
             SpillState::Disabled,
+            EvaluateCtx::new(),
         );
         stream.buffered_left_data = Some(Arc::new(left_data));
         let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());

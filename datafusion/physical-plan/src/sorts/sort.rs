@@ -249,6 +249,7 @@ impl SortConcurrency {
 ///  in_mem_batches
 /// ```
 struct ExternalSorter {
+    eval_ctx: EvaluateCtx,
     // ========================================================================
     // PROPERTIES:
     // Fields that define the sorter's configuration and remain constant
@@ -367,6 +368,7 @@ impl ExternalSorter {
         .then(RecordBatchMemoryCounter::new);
 
         Ok(Self {
+            eval_ctx: EvaluateCtx::new(),
             schema,
             in_mem_batches: vec![],
             in_mem_batches_counter,
@@ -390,6 +392,11 @@ impl ExternalSorter {
 
     /// Share the count of partitions still reading their input with the
     /// other partitions of this sort. It must include this partition.
+    fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     fn with_partitions_reading_input(mut self, reading: Arc<AtomicUsize>) -> Self {
         self.partitions_reading_input = reading;
         self
@@ -460,6 +467,7 @@ impl ExternalSorter {
             // without releasing them back to the pool, so other partitions
             // cannot race to consume the freed memory.
             StreamingMergeBuilder::new()
+                .with_evaluate_ctx(self.eval_ctx.clone())
                 .with_sorted_spill_files(std::mem::take(&mut self.finished_spill_files))
                 .with_spill_manager(self.spill_manager.clone())
                 .with_schema(Arc::clone(&self.schema))
@@ -812,6 +820,7 @@ impl ExternalSorter {
         };
 
         StreamingMergeBuilder::new()
+            .with_evaluate_ctx(self.eval_ctx.clone())
             .with_streams(streams)
             .with_schema(Arc::clone(&self.schema))
             .with_expressions(&self.expr.clone())
@@ -1088,6 +1097,7 @@ impl ExternalSorter {
         }
 
         let expressions = self.expr.clone();
+        let eval_ctx = self.eval_ctx.clone();
         let merge_pool = Arc::clone(&self.merge_pool);
         let elapsed_compute = self.metrics.baseline.elapsed_compute().clone();
         // Set when `merge_run_batch_size` split this run
@@ -1103,7 +1113,9 @@ impl ExternalSorter {
 
             // Sort the batch immediately and get all output batches
             let mut sorted_batches =
-                sort_batch_chunked(&batch, &expressions, batch_size)?;
+                IncrementalSortIterator::new(batch.clone(), expressions, batch_size)
+                    .with_evaluate_ctx(eval_ctx)
+                    .collect::<Result<Vec<_>>>()?;
             // `take` keeps the data buffers of view arrays, so splitting would
             // charge every batch for all of them.
             if split && sorted_batches.len() > 1 {
@@ -1393,9 +1405,18 @@ pub fn sort_batch(
     expressions: &LexOrdering,
     fetch: Option<usize>,
 ) -> Result<RecordBatch> {
+    sort_batch_with_ctx(batch, expressions, fetch, EvaluateCtx::empty())
+}
+
+pub(crate) fn sort_batch_with_ctx(
+    batch: &RecordBatch,
+    expressions: &LexOrdering,
+    fetch: Option<usize>,
+    ctx: &EvaluateCtx,
+) -> Result<RecordBatch> {
     let sort_columns = expressions
         .iter()
-        .map(|expr| expr.evaluate_to_sort_column(batch, EvaluateCtx::empty()))
+        .map(|expr| expr.evaluate_to_sort_column(batch, ctx))
         .collect::<Result<Vec<_>>>()?;
 
     let indices = lexsort_to_indices(&sort_columns, fetch)?;
@@ -1961,7 +1982,8 @@ impl ExecutionPlan for SortExec {
                     context.runtime_env(),
                     &self.metrics_set,
                     Arc::clone(&unwrap_or_internal_err!(filter)),
-                )?;
+                )?
+                .with_evaluate_ctx(context.evaluate_ctx());
                 Ok(Box::pin(RecordBatchStreamAdapter::new(
                     self.schema(),
                     futures::stream::once(async move {
@@ -1990,6 +2012,7 @@ impl ExecutionPlan for SortExec {
                     &self.metrics_set,
                     context.runtime_env(),
                 )?
+                .with_evaluate_ctx(context.evaluate_ctx())
                 .with_partitions_reading_input(Arc::clone(
                     self.partitions_reading_input.get_or_init(|| {
                         Arc::new(AtomicUsize::new(
