@@ -11,6 +11,7 @@ use arrow::{
 };
 use datafusion_common::{Result, ScalarValue};
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -62,7 +63,17 @@ impl PhysicalExpr for IsNotNullExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let arg = self.arg.evaluate(batch)?;
+        crate::physical_expr::with_ambient_ctx(|ctx| {
+            self.evaluate_with_context(batch, ctx)
+        })
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        let arg = self.arg.evaluate_with_context(batch, ctx)?;
         match arg {
             ColumnarValue::Array(array) => {
                 let is_not_null = arrow::compute::is_not_null(&array)?;

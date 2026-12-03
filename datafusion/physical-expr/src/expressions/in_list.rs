@@ -4,6 +4,7 @@
 
 //! Implementation of `InList` expressions: [`InListExpr`]
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -79,14 +80,15 @@ fn evaluate_list(
     let scalars = list
         .iter()
         .map(|expr| {
-            expr.evaluate(batch).and_then(|r| match r {
-                ColumnarValue::Array(_) => {
-                    exec_err!("InList expression must evaluate to a scalar")
-                }
-                // Flatten dictionary values
-                ColumnarValue::Scalar(ScalarValue::Dictionary(_, v)) => Ok(*v),
-                ColumnarValue::Scalar(s) => Ok(s),
-            })
+            expr.evaluate_with_context(batch, EvaluateCtx::empty())
+                .and_then(|r| match r {
+                    ColumnarValue::Array(_) => {
+                        exec_err!("InList expression must evaluate to a scalar")
+                    }
+                    // Flatten dictionary values
+                    ColumnarValue::Scalar(ScalarValue::Dictionary(_, v)) => Ok(*v),
+                    ColumnarValue::Scalar(s) => Ok(s),
+                })
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -322,8 +324,18 @@ impl PhysicalExpr for InListExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        crate::physical_expr::with_ambient_ctx(|ctx| {
+            self.evaluate_with_context(batch, ctx)
+        })
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let num_rows = batch.num_rows();
-        let value = self.expr.evaluate(batch)?;
+        let value = self.expr.evaluate_with_context(batch, ctx)?;
         let r = match &self.static_filter {
             Some(filter) => {
                 match value {
@@ -375,7 +387,7 @@ impl PhysicalExpr for InListExpr {
 
                 // Helper: compare value against a single list expression
                 let compare_one = |expr: &Arc<dyn PhysicalExpr>| -> Result<BooleanArray> {
-                    match expr.evaluate(batch)?.normalize() {
+                    match expr.evaluate_with_context(batch, ctx)?.normalize() {
                         ColumnarValue::Array(array) => {
                             if lhs_supports_arrow_eq
                                 && supports_arrow_eq(array.data_type())

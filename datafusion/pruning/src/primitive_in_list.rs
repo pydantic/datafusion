@@ -19,7 +19,7 @@ use arrow::datatypes::{
 };
 use arrow::record_batch::RecordBatch;
 use datafusion_common::{Result, ScalarValue, assert_eq_or_internal_err};
-use datafusion_physical_expr::{PhysicalExpr, PhysicalExprRef};
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr, PhysicalExprRef};
 use datafusion_physical_plan::ColumnarValue;
 
 use crate::in_list::{SetMembership, not_in_may_match};
@@ -325,8 +325,22 @@ where
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let min = self.min.evaluate(batch)?.into_array(batch.num_rows())?;
-        let max = self.max.evaluate(batch)?.into_array(batch.num_rows())?;
+        self.evaluate_with_context(batch, &EvaluateCtx::current().unwrap_or_default())
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        let min = self
+            .min
+            .evaluate_with_context(batch, ctx)?
+            .into_array(batch.num_rows())?;
+        let max = self
+            .max
+            .evaluate_with_context(batch, ctx)?
+            .into_array(batch.num_rows())?;
         // Unlike view casts, dictionary-to-primitive casts propagate both key
         // and value NULLs, so no logical-null intersection is necessary here.
         let min = cast(&min, &self.data_type)?;

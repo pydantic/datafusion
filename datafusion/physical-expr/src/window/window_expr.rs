@@ -31,6 +31,7 @@ use datafusion_expr::{
 };
 use datafusion_physical_expr_common::sort_expr::PhysicalSortExpr;
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 use indexmap::IndexMap;
 
@@ -82,6 +83,19 @@ pub trait WindowExpr: Send + Sync + Debug {
     /// array ref, normally the resulting `Vec` is a single element one.
     fn evaluate_args(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>> {
         evaluate_expressions_to_arrays(&self.expressions(), batch)
+    }
+
+    /// Context-aware variant of [`Self::evaluate_args`].
+    ///
+    /// The default implementation installs `ctx` as the ambient context and
+    /// calls [`Self::evaluate_args`], so that overrides of that method keep
+    /// working.
+    fn evaluate_args_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<Vec<ArrayRef>> {
+        ctx.enter(|| self.evaluate_args(batch))
     }
 
     /// Evaluate the window function values against the batch
@@ -251,9 +265,15 @@ pub trait AggregateWindowExpr: WindowExpr {
         }
         let offset = span.start;
         let batch = batch.slice(offset, span.len());
-        let values = self.evaluate_args(&batch)?;
-        let filter_mask_arr =
-            evaluate_expressions_to_arrays(self.filter_expr(), &batch)?.pop();
+        let ctx = EvaluateCtx::current().unwrap_or_default();
+        let values = self.evaluate_args_with_context(&batch, &ctx)?;
+        let filter_mask_arr = match self.filter_expr() {
+            Some(expr) => Some(
+                expr.evaluate_with_context(&batch, &ctx)?
+                    .into_array_of_size(batch.num_rows())?,
+            ),
+            None => None,
+        };
         let filter_mask = filter_mask_arr
             .as_deref()
             .map(as_boolean_array)
@@ -391,12 +411,13 @@ pub trait AggregateWindowExpr: WindowExpr {
         mut idx: usize,
         not_end: bool,
     ) -> Result<ArrayRef> {
-        let values = self.evaluate_args(record_batch)?;
+        let ctx = EvaluateCtx::current().unwrap_or_default();
+        let values = self.evaluate_args_with_context(record_batch, &ctx)?;
 
         // Evaluate filter mask once per record batch if present
         let filter_mask_arr: Option<ArrayRef> = match self.filter_expr() {
             Some(expr) => {
-                let value = expr.evaluate(record_batch)?;
+                let value = expr.evaluate_with_context(record_batch, &ctx)?;
                 Some(value.into_array(record_batch.num_rows())?)
             }
             None => None,

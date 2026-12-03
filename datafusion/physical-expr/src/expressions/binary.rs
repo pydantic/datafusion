@@ -8,6 +8,7 @@ use crate::PhysicalExpr;
 use crate::expressions::SqlSimilarToPattern;
 use crate::expressions::translate_scalar;
 use crate::intervals::cp_solver::{propagate_arithmetic, propagate_comparison};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::Hash;
@@ -573,14 +574,24 @@ impl PhysicalExpr for BinaryExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        crate::physical_expr::with_ambient_ctx(|ctx| {
+            self.evaluate_with_context(batch, ctx)
+        })
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         use arrow::compute::kernels::numeric::*;
 
         if self.op == Operator::And {
-            return self.evaluate_conjunction(batch);
+            return self.evaluate_conjunction(batch, ctx);
         }
 
         // Evaluate left-hand side expression.
-        let lhs = self.left.evaluate(batch)?;
+        let lhs = self.left.evaluate_with_context(batch, ctx)?;
 
         // Check if we can apply short-circuit evaluation.
         if self.op == Operator::Or {
@@ -588,16 +599,17 @@ impl PhysicalExpr for BinaryExpr {
                 ShortCircuitStrategy::None => {}
                 ShortCircuitStrategy::ReturnLeft => return Ok(lhs),
                 ShortCircuitStrategy::ReturnRight => {
-                    let rhs = self.right.evaluate(batch)?;
+                    let rhs = self.right.evaluate_with_context(batch, ctx)?;
                     return Ok(rhs);
                 }
                 ShortCircuitStrategy::PreSelection { mask, fill_value } => {
-                    return self.evaluate_pre_selection(batch, lhs, &mask, fill_value);
+                    return self
+                        .evaluate_pre_selection(batch, lhs, &mask, fill_value, ctx);
                 }
             }
         }
 
-        let rhs = match self.right.evaluate(batch) {
+        let rhs = match self.right.evaluate_with_context(batch, ctx) {
             Ok(rhs) => rhs,
             // A deterministic RHS may fail on rows the LHS already decided
             // (e.g. `x = 0 OR 1 / x > 1`), so retry on the undecided rows only.
@@ -606,7 +618,7 @@ impl PhysicalExpr for BinaryExpr {
                 // when some rows are decided and some are not.
                 return match check_short_circuit_for_or(&lhs, true) {
                     ShortCircuitStrategy::PreSelection { mask, fill_value } => {
-                        self.evaluate_pre_selection(batch, lhs, &mask, fill_value)
+                        self.evaluate_pre_selection(batch, lhs, &mask, fill_value, ctx)
                     }
                     _ => Err(e),
                 };
@@ -1202,11 +1214,12 @@ impl BinaryExpr {
         lhs: ColumnarValue,
         mask: &BooleanArray,
         fill_value: bool,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         // Use `filter_record_batch` directly because `evaluate_selection`
         // scatters the RHS back to the original batch length.
         let selection_batch = filter_record_batch(batch, mask)?;
-        let right_ret = self.right.evaluate(&selection_batch)?;
+        let right_ret = self.right.evaluate_with_context(&selection_batch, ctx)?;
 
         match &right_ret {
             ColumnarValue::Array(array) => {
@@ -1263,7 +1276,11 @@ impl BinaryExpr {
     /// When at most [`PRE_SELECTION_THRESHOLD`] of original rows remain,
     /// filters before conjuncts that may be costly or fail, so they never see
     /// rows nested evaluation would skip. `NULL` rows stay for a later `false`.
-    fn evaluate_conjunction(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate_conjunction(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         // Keep each filter mask for the final scatter.
         let mut selections = vec![];
         let mut input = Cow::Borrowed(batch);
@@ -1288,7 +1305,7 @@ impl BinaryExpr {
                 selections.push(undecided);
             }
 
-            let value = conjunct.evaluate(&input)?;
+            let value = conjunct.evaluate_with_context(&input, ctx)?;
             let so_far =
                 std::mem::replace(&mut result, ColumnarValue::Scalar(ScalarValue::Null));
             result = and_kleene_columnar(so_far, value, input.num_rows())?;

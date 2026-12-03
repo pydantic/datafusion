@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion_common::{Result, assert_eq_or_internal_err};
-use datafusion_physical_expr::{PhysicalExpr, PhysicalExprRef};
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr, PhysicalExprRef};
 use datafusion_physical_plan::ColumnarValue;
 use datafusion_physical_plan::joins::key_range_bitmap::KeyRangeBitmap;
 
@@ -61,9 +61,26 @@ impl PhysicalExpr for KeyRangeBitmapPruningExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        match EvaluateCtx::current() {
+            Some(ctx) => self.evaluate_with_context(batch, &ctx),
+            None => self.evaluate_with_context(batch, EvaluateCtx::empty()),
+        }
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let rows = batch.num_rows();
-        let min = self.min.evaluate(batch)?.into_array(rows)?;
-        let max = self.max.evaluate(batch)?.into_array(rows)?;
+        let min = self
+            .min
+            .evaluate_with_context(batch, ctx)?
+            .into_array(rows)?;
+        let max = self
+            .max
+            .evaluate_with_context(batch, ctx)?
+            .into_array(rows)?;
         let matches = self.bitmap.may_contain_ranges(&min, &max);
         Ok(ColumnarValue::Array(Arc::new(matches)))
     }

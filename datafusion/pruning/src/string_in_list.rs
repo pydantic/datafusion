@@ -11,7 +11,7 @@ use arrow::compute::cast;
 use arrow::datatypes::{DataType, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion_common::{Result, assert_eq_or_internal_err};
-use datafusion_physical_expr::{PhysicalExpr, PhysicalExprRef};
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr, PhysicalExprRef};
 use datafusion_physical_plan::ColumnarValue;
 
 use crate::in_list::{SetMembership, not_in_may_match};
@@ -152,9 +152,26 @@ macro_rules! define_byte_in_list_expr {
             }
 
             fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+                match EvaluateCtx::current() {
+                    Some(ctx) => self.evaluate_with_context(batch, &ctx),
+                    None => self.evaluate_with_context(batch, EvaluateCtx::empty()),
+                }
+            }
+
+            fn evaluate_with_context(
+                &self,
+                batch: &RecordBatch,
+                ctx: &EvaluateCtx,
+            ) -> Result<ColumnarValue> {
                 // Normalize byte arrays and dictionary-encoded statistics to a view.
-                let min = self.min.evaluate(batch)?.into_array(batch.num_rows())?;
-                let max = self.max.evaluate(batch)?.into_array(batch.num_rows())?;
+                let min = self
+                    .min
+                    .evaluate_with_context(batch, ctx)?
+                    .into_array(batch.num_rows())?;
+                let max = self
+                    .max
+                    .evaluate_with_context(batch, ctx)?
+                    .into_array(batch.num_rows())?;
                 // A short slice can retain a buffer too large for view arrays' u32
                 // offsets. Avoid a panic in the cast and keep pruning conservative.
                 if $has_oversized_buffer(min.as_ref(), u32::MAX as usize)
