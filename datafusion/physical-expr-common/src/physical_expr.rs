@@ -1188,6 +1188,126 @@ mod test {
         }
     }
 
+    /// Leaf that needs a ctx: it reads a value from the run state.
+    #[derive(Debug, PartialEq, Eq, Hash)]
+    struct NeedsCtx;
+
+    impl PhysicalExpr for NeedsCtx {
+        fn data_type(&self, _: &Schema) -> datafusion_common::Result<DataType> {
+            Ok(DataType::Int64)
+        }
+        fn nullable(&self, _: &Schema) -> datafusion_common::Result<bool> {
+            Ok(false)
+        }
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+        ) -> datafusion_common::Result<ColumnarValue> {
+            let ctx = crate::evaluate_ctx::EvaluateCtx::require_current(self)?;
+            self.evaluate_with_context(batch, &ctx)
+        }
+        fn evaluate_with_context(
+            &self,
+            _batch: &RecordBatch,
+            ctx: &crate::evaluate_ctx::EvaluateCtx,
+        ) -> datafusion_common::Result<ColumnarValue> {
+            let Some(state) = ctx.run_state() else {
+                return datafusion_common::internal_err!("NeedsCtx: empty ctx");
+            };
+            let v = state.get_or_insert_with(7, || 42_i64)?;
+            Ok(ColumnarValue::Scalar(
+                datafusion_common::ScalarValue::Int64(Some(*v)),
+            ))
+        }
+        fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
+            vec![]
+        }
+        fn with_new_children(
+            self: Arc<Self>,
+            _: Vec<Arc<dyn PhysicalExpr>>,
+        ) -> datafusion_common::Result<Arc<dyn PhysicalExpr>> {
+            Ok(self)
+        }
+        fn fmt_sql(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            f.write_str("NeedsCtx")
+        }
+    }
+
+    impl Display for NeedsCtx {
+        fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            self.fmt_sql(f)
+        }
+    }
+
+    /// Third-party composite that only implements `evaluate`.
+    #[derive(Debug, Hash)]
+    #[expect(clippy::derived_hash_with_manual_eq)]
+    struct LegacyWrapper(Arc<dyn PhysicalExpr>);
+
+    impl PartialEq for LegacyWrapper {
+        fn eq(&self, other: &Self) -> bool {
+            self.0.as_ref() == other.0.as_ref()
+        }
+    }
+
+    impl Eq for LegacyWrapper {}
+
+    impl PhysicalExpr for LegacyWrapper {
+        fn data_type(&self, _: &Schema) -> datafusion_common::Result<DataType> {
+            Ok(DataType::Int64)
+        }
+        fn nullable(&self, _: &Schema) -> datafusion_common::Result<bool> {
+            Ok(false)
+        }
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+        ) -> datafusion_common::Result<ColumnarValue> {
+            self.0.evaluate(batch)
+        }
+        fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
+            vec![&self.0]
+        }
+        fn with_new_children(
+            self: Arc<Self>,
+            _: Vec<Arc<dyn PhysicalExpr>>,
+        ) -> datafusion_common::Result<Arc<dyn PhysicalExpr>> {
+            Ok(self)
+        }
+        fn fmt_sql(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            f.write_str("LegacyWrapper")
+        }
+    }
+
+    impl Display for LegacyWrapper {
+        fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            self.fmt_sql(f)
+        }
+    }
+
+    #[test]
+    fn context_requiring_expr_through_legacy_composite() {
+        use crate::evaluate_ctx::{EvaluateCtx, RunState};
+        let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
+        let expr = LegacyWrapper(Arc::new(NeedsCtx));
+
+        // Plain evaluate has no ctx: the leaf fails loudly.
+        let err = expr.evaluate(&batch).unwrap_err().to_string();
+        assert!(err.contains("NeedsCtx needs an EvaluateCtx"), "{err}");
+
+        // The default evaluate_with_context of the composite installs the
+        // ambient ctx, so the leaf recovers it.
+        let ctx = EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
+        let ColumnarValue::Scalar(v) = expr.evaluate_with_context(&batch, &ctx).unwrap()
+        else {
+            panic!("expected a scalar")
+        };
+        assert_eq!(v, datafusion_common::ScalarValue::Int64(Some(42)));
+
+        // The ambient ctx does not leak out of the call.
+        assert!(expr.evaluate(&batch).is_err());
+    }
+
     macro_rules! assert_arrays_eq {
         ($EXPECTED: expr, $ACTUAL: expr, $MESSAGE: expr) => {
             let expected = $EXPECTED.to_array(1).unwrap();

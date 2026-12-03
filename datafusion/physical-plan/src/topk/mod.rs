@@ -612,7 +612,7 @@ impl TopK {
         if let Some(pred) = predicate
             && !pred.eq(&lit(true))
         {
-            filter.expr.update(pred)?;
+            filter.expr.update_for_run(&self.evaluate_ctx, pred)?;
         }
 
         Ok(())

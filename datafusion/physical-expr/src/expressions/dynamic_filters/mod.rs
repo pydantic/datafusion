@@ -15,6 +15,7 @@ use datafusion_common::{
     Result, internal_err,
     tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
 use crate::expressions::lit;
 use datafusion_expr::ColumnarValue;
@@ -100,6 +101,14 @@ impl std::fmt::Debug for DynamicFilterPhysicalExpr {
             .finish()
     }
 }
+
+/// Per-run filter expression of one [`DynamicFilterPhysicalExpr`], stored in
+/// the [`RunState`] under its `expression_id`. The expression is stored
+/// before child remapping, because each `with_new_children` copy remaps it
+/// to its own children.
+///
+/// [`RunState`]: datafusion_physical_expr_common::evaluate_ctx::RunState
+struct DynamicFilterRunSlot(RwLock<Option<Arc<dyn PhysicalExpr>>>);
 
 /// Atomic internal state of a [`DynamicFilterPhysicalExpr`].
 ///
@@ -336,6 +345,56 @@ impl DynamicFilterPhysicalExpr {
         // cannot reorder notifications. Retain the state for future subscribers.
         self.state_watch.send_replace(current.state());
         Ok(())
+    }
+
+    /// Update the filter for one execution and for the plan.
+    ///
+    /// If `ctx` carries a [`RunState`], this method stores `new_expr` in the
+    /// run slot keyed by [`PhysicalExpr::expression_id`]. Consumers that call
+    /// [`PhysicalExpr::evaluate_with_context`] with a ctx from the same run
+    /// read that slot, so two runs of one plan do not see each other's
+    /// filters.
+    ///
+    /// This method also calls [`Self::update`]. Consumers without a ctx
+    /// (pruning, `snapshot`, `Display`, FFI) still read the plan-level state.
+    ///
+    /// [`RunState`]: datafusion_physical_expr_common::evaluate_ctx::RunState
+    pub fn update_for_run(
+        &self,
+        ctx: &EvaluateCtx,
+        new_expr: Arc<dyn PhysicalExpr>,
+    ) -> Result<()> {
+        if let Some(run_state) = ctx.run_state() {
+            let slot = run_state.get_or_insert_with(self.run_slot_key(), || {
+                DynamicFilterRunSlot(RwLock::new(None))
+            })?;
+            *slot.0.write() = Some(Arc::clone(&new_expr));
+        }
+        self.update(new_expr)
+    }
+
+    fn run_slot_key(&self) -> u64 {
+        self.inner.read().expression_id
+    }
+
+    /// Returns the filter for the run of `ctx`, with children remapped, or
+    /// `None` if this run has not updated the filter.
+    fn current_for_run(
+        &self,
+        ctx: &EvaluateCtx,
+    ) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+        let Some(run_state) = ctx.run_state() else {
+            return Ok(None);
+        };
+        let Some(slot) = run_state.get::<DynamicFilterRunSlot>(self.run_slot_key())?
+        else {
+            return Ok(None);
+        };
+        let Some(expr) = slot.0.read().clone() else {
+            return Ok(None);
+        };
+        Self::remap_children(&self.children, self.remapped_children.as_ref(), expr)
+            .map(Some)
     }
 
     /// Update the current expression from another [`DynamicFilterPhysicalExpr`]
@@ -596,7 +655,21 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
         &self,
         batch: &arrow::record_batch::RecordBatch,
     ) -> Result<ColumnarValue> {
-        let current = self.current()?;
+        match EvaluateCtx::current() {
+            Some(ctx) => self.evaluate_with_context(batch, &ctx),
+            None => self.evaluate_with_context(batch, EvaluateCtx::empty()),
+        }
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &arrow::record_batch::RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        let current = match self.current_for_run(ctx)? {
+            Some(expr) => expr,
+            None => self.current()?,
+        };
         #[cfg(test)]
         {
             // Ensure that we are not evaluating after the expression has changed.
@@ -604,7 +677,7 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
             self.nullable(&schema)?;
             self.data_type(&schema)?;
         };
-        current.evaluate(batch)
+        current.evaluate_with_context(batch, ctx)
     }
 
     fn fmt_sql(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1855,5 +1928,48 @@ mod test {
         // starting-generation + WRITER_ITERS. Starting is 1, so final is
         // WRITER_ITERS + 1.
         assert_eq!(inner_gen, WRITER_ITERS as u64 + 1);
+    }
+
+    #[test]
+    fn update_for_run_is_isolated_per_run() {
+        use datafusion_physical_expr_common::evaluate_ctx::RunState;
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        let col_a = col("a", &schema).unwrap();
+        let filter = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::clone(&col_a)],
+            lit(true),
+        ));
+        // A copy made by with_new_children shares the expression_id.
+        let copy = (Arc::clone(&filter) as Arc<dyn PhysicalExpr>)
+            .with_new_children(vec![Arc::clone(&col_a)])
+            .unwrap();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow::array::Int32Array::from(vec![1, 5, 10]))],
+        )
+        .unwrap();
+        let run1 = EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
+        let run2 = EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
+        let gt = |v: i32| -> Arc<dyn PhysicalExpr> {
+            Arc::new(BinaryExpr::new(Arc::clone(&col_a), Operator::Gt, lit(v)))
+        };
+        filter.update_for_run(&run1, gt(4)).unwrap();
+        filter.update_for_run(&run2, gt(9)).unwrap();
+        let eval = |ctx: &EvaluateCtx| -> Vec<Option<bool>> {
+            let out = copy.evaluate_with_context(&batch, ctx).unwrap();
+            let arr = out.into_array(3).unwrap();
+            arrow::array::AsArray::as_boolean(&arr).iter().collect()
+        };
+        assert_eq!(eval(&run1), vec![Some(false), Some(true), Some(true)]);
+        assert_eq!(eval(&run2), vec![Some(false), Some(false), Some(true)]);
+        // A run that did not update reads the plan-level state (last update).
+        let run3 = EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
+        assert_eq!(eval(&run3), vec![Some(false), Some(false), Some(true)]);
+        // The ambient ctx reaches the filter through plain evaluate.
+        let ambient: Vec<Option<bool>> = run1.enter(|| {
+            let arr = copy.evaluate(&batch).unwrap().into_array(3).unwrap();
+            arrow::array::AsArray::as_boolean(&arr).iter().collect()
+        });
+        assert_eq!(ambient, vec![Some(false), Some(true), Some(true)]);
     }
 }
