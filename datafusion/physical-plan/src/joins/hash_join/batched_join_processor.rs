@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use crate::common::evaluate_expressions_to_arrays_with_context;
 use arrow::array::{ArrayRef, UInt32Array, UInt64Array};
 use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::datatypes::SchemaRef;
@@ -18,8 +19,8 @@ use datafusion_common::hash_utils::RandomState;
 use datafusion_common::{
     JoinSide, JoinType, NullEquality, Result, assert_or_internal_err, internal_err,
 };
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::PhysicalExprRef;
-use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 
 use super::build::RegularJoinLeftData;
 use super::stream::{count_distinct_sorted_indices, lookup_join_hashmap};
@@ -58,6 +59,7 @@ pub(super) struct BatchedJoinProcessorConfig {
     pub(super) right_side_ordered: bool,
     /// Maximum output rows from this processor; `None` means no limit.
     pub(super) fetch: Option<usize>,
+    pub(super) evaluate_ctx: EvaluateCtx,
 }
 
 /// Joins probe batches against the build map.
@@ -196,7 +198,11 @@ impl BatchedJoinProcessor {
             self.probe.is_none(),
             "BatchedJoinProcessor: drain the current input before pushing another batch"
         );
-        let keys = evaluate_expressions_to_arrays(&self.context.on_right, &batch)?;
+        let keys = evaluate_expressions_to_arrays_with_context(
+            &self.context.on_right,
+            &batch,
+            &self.context.evaluate_ctx,
+        )?;
         let valid_keys = if matches!(&**self.build.data.map, Map::HashMap(_)) {
             let _timer = self.metrics.join_time.timer();
             self.hashes_buffer.clear();
@@ -416,6 +422,7 @@ impl BatchedJoinProcessor {
                 JoinSide::Left,
                 None,
                 context.kind.join_type(),
+                &context.evaluate_ctx,
             )?
         } else {
             (build_indices, probe_indices)

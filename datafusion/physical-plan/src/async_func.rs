@@ -220,6 +220,7 @@ impl ExecutionPlan for AsyncFuncExec {
         let async_exprs_captured = Arc::new(self.async_exprs.clone());
         let schema_captured = self.schema();
         let config_options_ref = Arc::clone(context.session_config().options());
+        let evaluate_ctx = context.evaluate_ctx();
 
         let coalesced_input_stream = CoalesceInputStream {
             input_stream,
@@ -237,6 +238,7 @@ impl ExecutionPlan for AsyncFuncExec {
             let schema_captured = Arc::clone(&schema_captured);
             let config_options = Arc::clone(&config_options_ref);
             let baseline_metrics_captured = baseline_metrics.clone();
+            let evaluate_ctx = evaluate_ctx.clone();
 
             async move {
                 let batch = batch?;
@@ -244,7 +246,11 @@ impl ExecutionPlan for AsyncFuncExec {
                 let mut output_arrays = batch.columns().to_vec();
                 for async_expr in async_exprs_captured.iter() {
                     let output = async_expr
-                        .invoke_with_args(&batch, Arc::clone(&config_options))
+                        .invoke_with_args_and_context(
+                            &batch,
+                            Arc::clone(&config_options),
+                            &evaluate_ctx,
+                        )
                         .await?;
                     output_arrays.push(output.to_array(batch.num_rows())?);
                 }

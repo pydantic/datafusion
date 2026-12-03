@@ -97,7 +97,7 @@ use arrow_schema::SchemaRef;
 use datafusion_common::{Result, ScalarValue};
 use datafusion_execution::{RecordBatchStream, SendableRecordBatchStream};
 use datafusion_expr::{ColumnarValue, JoinType, Operator};
-use datafusion_physical_expr::PhysicalExprRef;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExprRef};
 use datafusion_physical_expr_common::datum::apply_cmp;
 use futures::{Stream, StreamExt};
 
@@ -143,6 +143,7 @@ pub(super) struct RightExistencePWMJStream {
     /// Chunks the per-streamed-batch output to `batch_size`, so a low-selectivity join
     /// does not hand downstream operators one small batch per streamed batch.
     output_batches: Box<BatchCoalescer>,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl RightExistencePWMJStream {
@@ -171,7 +172,13 @@ impl RightExistencePWMJStream {
             state: RightExistencePWMJStreamState::WaitBufferedExtreme,
             buffered_extreme: None,
             join_metrics,
+            evaluate_ctx: EvaluateCtx::default(),
         }
+    }
+
+    pub(super) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     fn poll_next_impl(
@@ -281,7 +288,7 @@ impl RightExistencePWMJStream {
 
         let stream_values = ColumnarValue::Array(
             self.on_streamed
-                .evaluate(batch)?
+                .evaluate_with_context(batch, &self.evaluate_ctx)?
                 .into_array(batch.num_rows())?,
         );
 

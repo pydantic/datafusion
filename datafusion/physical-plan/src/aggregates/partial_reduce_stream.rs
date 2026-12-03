@@ -114,7 +114,8 @@ impl PartialReduceHashAggregateStream {
             partition,
             Arc::clone(&schema),
             batch_size,
-        )?;
+        )?
+        .with_evaluate_ctx(context.evaluate_ctx());
 
         let reservation =
             MemoryConsumer::new(format!("PartialReduceHashAggregateStream[{partition}]"))

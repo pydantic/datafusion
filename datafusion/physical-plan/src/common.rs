@@ -14,17 +14,49 @@ use crate::projection::{ProjectionExec, ProjectionExpr};
 use crate::stream::RecordBatchReceiverStream;
 use crate::{ColumnStatistics, ExecutionPlan, Statistics};
 
-use arrow::array::Array;
+use arrow::array::{Array, ArrayRef};
+use arrow::compute::SortColumn;
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use datafusion_common::stats::Precision;
 use datafusion_common::{Result, plan_err};
 use datafusion_execution::memory_pool::MemoryReservation;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr, PhysicalSortExpr};
 
 use futures::{StreamExt, TryStreamExt};
 
 /// [`MemoryReservation`] used across query execution streams
 pub(crate) type SharedMemoryReservation = Arc<MemoryReservation>;
+
+pub(crate) fn evaluate_expressions_to_arrays_with_context<'a>(
+    exprs: impl IntoIterator<Item = &'a Arc<dyn PhysicalExpr>>,
+    batch: &RecordBatch,
+    ctx: &EvaluateCtx,
+) -> Result<Vec<ArrayRef>> {
+    let num_rows = batch.num_rows();
+    exprs
+        .into_iter()
+        .map(|e| {
+            e.evaluate_with_context(batch, ctx)
+                .and_then(|col| col.into_array_of_size(num_rows))
+        })
+        .collect()
+}
+
+pub(crate) fn evaluate_to_sort_column_with_context(
+    sort_expr: &PhysicalSortExpr,
+    batch: &RecordBatch,
+    ctx: &EvaluateCtx,
+) -> Result<SortColumn> {
+    let values = sort_expr
+        .expr
+        .evaluate_with_context(batch, ctx)?
+        .into_array_of_size(batch.num_rows())?;
+    Ok(SortColumn {
+        values,
+        options: Some(sort_expr.options),
+    })
+}
 
 /// Create a vector of record batches from a stream
 pub async fn collect(stream: SendableRecordBatchStream) -> Result<Vec<RecordBatch>> {

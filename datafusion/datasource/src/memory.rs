@@ -23,7 +23,7 @@ use datafusion_execution::TaskContext;
 use datafusion_physical_expr::equivalence::project_orderings;
 use datafusion_physical_expr::projection::ProjectionExprs;
 use datafusion_physical_expr::utils::collect_columns;
-use datafusion_physical_expr::{EquivalenceProperties, LexOrdering};
+use datafusion_physical_expr::{EquivalenceProperties, EvaluateCtx, LexOrdering};
 use datafusion_physical_plan::memory::MemoryStream;
 use datafusion_physical_plan::projection::{
     all_alias_free_columns, new_projections_for_columns,
@@ -382,7 +382,10 @@ impl MemorySourceConfig {
                 (0..n_row)
                     .map(|i| {
                         let expr = &data[i][j];
-                        let result = expr.evaluate(&placeholder_batch)?;
+                        let result = expr.evaluate_with_context(
+                            &placeholder_batch,
+                            EvaluateCtx::empty(),
+                        )?;
 
                         match result {
                             ColumnarValue::Scalar(scalar) => Ok(scalar),

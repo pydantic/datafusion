@@ -28,9 +28,9 @@ use datafusion_common::Result;
 use datafusion_common::tree_node::TreeNodeRecursion;
 use datafusion_execution::TaskContext;
 use datafusion_execution::runtime_env::RuntimeEnv;
-use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::equivalence::EquivalenceProperties;
 use datafusion_physical_expr::expressions::Column;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr};
 use datafusion_physical_expr_common::sort_expr::{LexOrdering, PhysicalSortExpr};
 use futures::StreamExt;
 use futures::TryStreamExt;
@@ -524,6 +524,7 @@ impl ExecutionPlan for PartitionedTopKExec {
         let batch_size = context.session_config().batch_size();
         let runtime = Arc::clone(&context.runtime_env());
         let metrics_set = self.metrics_set.clone();
+        let evaluate_ctx = context.evaluate_ctx();
         let output_schema = self.schema();
         let ranked_schema = self
             .ranking_field
@@ -544,6 +545,7 @@ impl ExecutionPlan for PartitionedTopKExec {
                 runtime,
                 metrics_set,
                 ranked_schema,
+                evaluate_ctx,
             )
             .await
         })
@@ -602,6 +604,7 @@ async fn do_partitioned_topk(
     runtime: Arc<RuntimeEnv>,
     metrics_set: ExecutionPlanMetricsSet,
     ranked_schema: Option<SchemaRef>,
+    evaluate_ctx: EvaluateCtx,
 ) -> Result<SendableRecordBatchStream> {
     match fn_kind {
         WindowFnKind::RowNumber => {
@@ -616,7 +619,8 @@ async fn do_partitioned_topk(
                 &runtime,
                 &metrics_set,
                 ranked_schema,
-            )?;
+            )?
+            .with_evaluate_ctx(evaluate_ctx);
             while let Some(batch) = input.next().await {
                 state.insert_batch(&batch?)?;
             }
@@ -635,7 +639,8 @@ async fn do_partitioned_topk(
                 &runtime,
                 &metrics_set,
                 ranked_schema,
-            )?;
+            )?
+            .with_evaluate_ctx(evaluate_ctx);
             while let Some(batch) = input.next().await {
                 state.insert_batch(&batch?)?;
             }
@@ -654,7 +659,8 @@ async fn do_partitioned_topk(
                 &runtime,
                 &metrics_set,
                 ranked_schema,
-            )?;
+            )?
+            .with_evaluate_ctx(evaluate_ctx);
             while let Some(batch) = input.next().await {
                 state.insert_batch(&batch?)?;
             }

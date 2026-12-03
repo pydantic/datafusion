@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::aggregates::group_values::{AccumulatorPhase, new_group_values};
 use crate::aggregates::order::GroupClustering;
-use crate::aggregates::{AggregateExec, evaluate_group_by};
+use crate::aggregates::{AggregateExec, evaluate_group_by_with_context};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use datafusion_common::{Result, assert_eq_or_internal_err};
@@ -88,6 +88,7 @@ impl AggregateHashTable<PartialMarker> {
                 batch_group_indices: Default::default(),
                 accumulators,
             }),
+            evaluate_ctx: self.evaluate_ctx.clone(),
             _mode: PhantomData,
         })
     }
@@ -118,9 +119,10 @@ impl AggregateHashTable<PartialSkipMarker> {
         batch: &RecordBatch,
     ) -> Result<RecordBatch> {
         let state = self.state.building_mut();
-        let grouping_set_args = self
-            .group_by_metrics
-            .time_group_key_preparation(|| evaluate_group_by(&state.group_by, batch))?;
+        let grouping_set_args =
+            self.group_by_metrics.time_group_key_preparation(|| {
+                evaluate_group_by_with_context(&state.group_by, batch, &self.evaluate_ctx)
+            })?;
 
         assert_eq_or_internal_err!(
             grouping_set_args.len(),
@@ -132,8 +134,9 @@ impl AggregateHashTable<PartialSkipMarker> {
         let accumulator_metrics = Arc::clone(&self.aggregate_accumulator_metrics);
         for (idx, acc) in state.accumulators.iter_mut().enumerate() {
             let values = self.group_by_metrics.time_aggregate_arguments(|| {
-                self.aggregate_argument_metrics
-                    .time(idx, || acc.evaluate_row_aligned_args(batch))
+                self.aggregate_argument_metrics.time(idx, || {
+                    acc.evaluate_row_aligned_args(batch, &self.evaluate_ctx)
+                })
             })?;
 
             output.extend(accumulator_metrics.time(

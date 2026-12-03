@@ -7,6 +7,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use datafusion_expr::Operator;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::expressions::{BinaryExpr, Column};
 use rand::rngs::StdRng;
@@ -68,7 +69,13 @@ fn bench_concat_utf8view(c: &mut Criterion) {
             &null_density,
             |b, _| {
                 b.iter(|| {
-                    black_box(expr.evaluate(black_box(&batch)).unwrap());
+                    black_box(
+                        expr.evaluate_with_context(
+                            black_box(&batch),
+                            EvaluateCtx::empty(),
+                        )
+                        .unwrap(),
+                    );
                 })
             },
         );

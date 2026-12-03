@@ -21,7 +21,7 @@ use datafusion_expr::{
     ColumnarValue, DistinctHandling, Expr, GroupingSet, WriteOp,
     logical_plan::LogicalPlan,
 };
-use datafusion_physical_expr::create_physical_expr;
+use datafusion_physical_expr::{EvaluateCtx, create_physical_expr};
 use log::{debug, trace};
 use std::sync::Arc;
 
@@ -295,7 +295,7 @@ fn evaluate_expr_with_null_column<'a>(
         &execution_props,
         &PhysicalPlanningContext::default(),
     )?
-    .evaluate(&input_batch)
+    .evaluate_with_context(&input_batch, EvaluateCtx::empty())
 }
 
 /// No session timezone is threaded in here on purpose. This runs over a plan the

@@ -182,7 +182,8 @@ impl ClusteredFinalAggregateStream {
             Arc::clone(&schema),
             group_clustering_mode,
             metrics,
-        )?;
+        )?
+        .with_evaluate_ctx(context.evaluate_ctx());
 
         // Reserve memory for the initial hash table. that we hold for the lifetime of the stream.
         reservation.try_grow(table.memory_size())?;

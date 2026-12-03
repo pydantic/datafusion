@@ -11,6 +11,7 @@
 //! first-item hits. Floating-point and fixed-size-binary types also cover
 //! nulls and small batches; a misaligned binary batch exercises alignment copies.
 
+use datafusion::physical_expr::EvaluateCtx;
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Duration;
@@ -375,7 +376,7 @@ fn criterion_benchmark(c: &mut Criterion) {
                         matches!(profile, Profile::ListNull),
                     );
                     let output = expr
-                        .evaluate(&batch)
+                        .evaluate_with_context(&batch, EvaluateCtx::empty())
                         .unwrap()
                         .into_array(batch.num_rows())
                         .unwrap();
@@ -385,7 +386,15 @@ fn criterion_benchmark(c: &mut Criterion) {
                         if negated { "not_in" } else { "in" }
                     );
                     group.bench_function(case, |b| {
-                        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+                        b.iter(|| {
+                            black_box(
+                                expr.evaluate_with_context(
+                                    black_box(&batch),
+                                    EvaluateCtx::empty(),
+                                )
+                                .unwrap(),
+                            )
+                        })
                     });
                 }
             }

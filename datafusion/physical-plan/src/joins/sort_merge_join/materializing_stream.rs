@@ -46,6 +46,7 @@ use datafusion_common::{
 use datafusion_execution::memory_pool::MemoryReservation;
 use datafusion_execution::runtime_env::RuntimeEnv;
 use datafusion_execution::{SpillFile, TryEmitter, async_try_stream};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExprRef;
 
 use futures::StreamExt;
@@ -174,8 +175,12 @@ pub(super) struct StreamedBatch {
 }
 
 impl StreamedBatch {
-    fn try_new(batch: RecordBatch, on_column: &[Arc<dyn PhysicalExpr>]) -> Result<Self> {
-        let join_arrays = join_arrays(&batch, on_column)?;
+    fn try_new(
+        batch: RecordBatch,
+        on_column: &[Arc<dyn PhysicalExpr>],
+        ctx: &EvaluateCtx,
+    ) -> Result<Self> {
+        let join_arrays = join_arrays(&batch, on_column, ctx)?;
         Ok(StreamedBatch {
             batch,
             idx: 0,
@@ -383,8 +388,9 @@ impl BufferedBatch {
         batch: RecordBatch,
         range: Range<usize>,
         on_column: &[PhysicalExprRef],
+        ctx: &EvaluateCtx,
     ) -> Result<Self> {
-        let join_arrays = join_arrays(&batch, on_column)?;
+        let join_arrays = join_arrays(&batch, on_column, ctx)?;
 
         // Estimation is calculated as
         //   inner batch size
@@ -572,6 +578,7 @@ pub(super) struct MaterializingSortMergeJoinStream {
     pub reservation: MemoryReservation,
     /// Runtime env
     pub runtime_env: Arc<RuntimeEnv>,
+    evaluate_ctx: EvaluateCtx,
     /// A unique id per streamed batch, tagging deferred-filter metadata so
     /// `get_corrected_filter_mask` can group output rows by input batch.
     pub streamed_batch_counter: usize,
@@ -738,6 +745,7 @@ impl MaterializingSortMergeJoinStream {
         reservation: MemoryReservation,
         spill_manager: SpillManager,
         runtime_env: Arc<RuntimeEnv>,
+        evaluate_ctx: EvaluateCtx,
     ) -> Result<SendableRecordBatchStream> {
         let streamed_schema = streamed.schema();
         let buffered_schema = buffered.schema();
@@ -857,6 +865,7 @@ impl MaterializingSortMergeJoinStream {
             join_metrics,
             reservation,
             runtime_env,
+            evaluate_ctx,
             spill_manager,
             spilled_batch_count: 0,
             join_time,
@@ -1362,8 +1371,11 @@ impl MaterializingSortMergeJoinStream {
                         self.freeze_streamed()?;
                         self.join_metrics.input_batches().add(1);
                         self.join_metrics.input_rows().add(batch.num_rows());
-                        self.streamed_batch =
-                            StreamedBatch::try_new(batch, &self.on_streamed)?;
+                        self.streamed_batch = StreamedBatch::try_new(
+                            batch,
+                            &self.on_streamed,
+                            &self.evaluate_ctx,
+                        )?;
                         self.rebuild_streamed_buffered_cmp()?;
                         // Every incoming streamed batch gets a unique id.
                         self.streamed_batch_counter += 1;
@@ -1557,8 +1569,12 @@ impl MaterializingSortMergeJoinStream {
                     self.join_metrics.input_rows().add(batch.num_rows());
 
                     if batch.num_rows() > 0 {
-                        let buffered_batch =
-                            BufferedBatch::try_new(batch, 0..1, &self.on_buffered)?;
+                        let buffered_batch = BufferedBatch::try_new(
+                            batch,
+                            0..1,
+                            &self.on_buffered,
+                            &self.evaluate_ctx,
+                        )?;
                         self.allocate_reservation(buffered_batch)?;
                         self.streamed_buffered_cmp = None;
                         return Ok(true);
@@ -1612,8 +1628,12 @@ impl MaterializingSortMergeJoinStream {
                         self.join_metrics.input_batches().add(1);
                         self.join_metrics.input_rows().add(batch.num_rows());
                         if batch.num_rows() > 0 {
-                            let buffered_batch =
-                                BufferedBatch::try_new(batch, 0..0, &self.on_buffered)?;
+                            let buffered_batch = BufferedBatch::try_new(
+                                batch,
+                                0..0,
+                                &self.on_buffered,
+                                &self.evaluate_ctx,
+                            )?;
                             self.allocate_reservation(buffered_batch)?;
                             self.buffered_equality_cmp = None;
                         }
@@ -1904,8 +1924,13 @@ impl MaterializingSortMergeJoinStream {
         // function) still has to be evaluated, so key on the filter itself.
         if let Some(f) = &self.filter {
             let schema = self.filter_schema.as_ref().unwrap_or_else(|| f.schema());
-            let mask =
-                evaluate_join_filter(f, schema, filter_columns, total_matched_rows)?;
+            let mask = evaluate_join_filter(
+                f,
+                schema,
+                filter_columns,
+                total_matched_rows,
+                &self.evaluate_ctx,
+            )?;
 
             if self.deferred_filtering {
                 self.joined_record_batches.push_batch_with_filter_metadata(
@@ -2013,8 +2038,13 @@ impl MaterializingSortMergeJoinStream {
                 JoinSide::None => internal_err!("Unexpected JoinSide::None in filter"),
             })
             .collect::<Result<Vec<_>>>()?;
-        let passed =
-            evaluate_join_filter(filter, filter.schema(), columns, total_matched_rows)?;
+        let passed = evaluate_join_filter(
+            filter,
+            filter.schema(),
+            columns,
+            total_matched_rows,
+            &self.evaluate_ctx,
+        )?;
         let kept_rows = passed.true_count();
         if kept_rows == 0 {
             return Ok(true);
@@ -2446,11 +2476,15 @@ fn evaluate_join_filter(
     schema: &SchemaRef,
     columns: Vec<ArrayRef>,
     num_rows: usize,
+    ctx: &EvaluateCtx,
 ) -> Result<BooleanArray> {
     // A filter that reads no columns (e.g. a bound parameter or a volatile
     // function) still has to be evaluated, so the batch carries its row count.
     let batch = new_batch(schema, columns, num_rows)?;
-    let result = filter.expression().evaluate(&batch)?.into_array(num_rows)?;
+    let result = filter
+        .expression()
+        .evaluate_with_context(&batch, ctx)?
+        .into_array(num_rows)?;
     Ok(boolean_mask_from_filter(as_boolean_array(&result)?))
 }
 
@@ -2538,10 +2572,11 @@ fn new_output_coalescer(schema: SchemaRef, batch_size: usize) -> BatchCoalescer 
 fn join_arrays(
     batch: &RecordBatch,
     on_column: &[PhysicalExprRef],
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     let num_rows = batch.num_rows();
     on_column
         .iter()
-        .map(|c| c.evaluate(batch)?.into_array(num_rows))
+        .map(|c| c.evaluate_with_context(batch, ctx)?.into_array(num_rows))
         .collect()
 }

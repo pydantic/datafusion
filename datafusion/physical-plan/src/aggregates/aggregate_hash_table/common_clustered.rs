@@ -12,6 +12,7 @@ use arrow::record_batch::RecordBatch;
 use datafusion_common::Result;
 use datafusion_execution::memory_pool::proxy::VecAllocExt;
 use datafusion_expr::{AggregateMetrics, EmitTo};
+use datafusion_physical_expr::EvaluateCtx;
 
 use crate::PhysicalExpr;
 use crate::aggregates::aggregate_argument::AggregateArgument;
@@ -22,7 +23,7 @@ use crate::aggregates::group_values::{
 use crate::aggregates::order::{GroupClustering, GroupClusteringMode};
 use crate::aggregates::{
     AggregateExec, AggregateMode, PhysicalGroupBy, aggregate_expressions,
-    evaluate_group_by,
+    evaluate_group_by_with_context,
 };
 
 use super::AggregateTableMetrics;
@@ -128,6 +129,8 @@ pub(in crate::aggregates) struct ClusteredAggregateTable<AggrMode> {
     /// Group keys, completion state, and accumulator states.
     pub(super) buffer: ClusteredAggregateTableBuffer,
 
+    evaluate_ctx: EvaluateCtx,
+
     _mode: PhantomData<AggrMode>,
 }
 
@@ -220,8 +223,17 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
                 group_indices: vec![],
                 accumulators,
             },
+            evaluate_ctx: EvaluateCtx::default(),
             _mode: PhantomData,
         })
+    }
+
+    pub(in crate::aggregates) fn with_evaluate_ctx(
+        mut self,
+        evaluate_ctx: EvaluateCtx,
+    ) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Evaluates all group by keys and accumulator args.
@@ -234,7 +246,11 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
     ) -> Result<EvaluatedAggregateBatch> {
         let grouping_set_args =
             self.group_by_metrics.time_group_key_preparation(|| {
-                evaluate_group_by(&self.buffer.group_by, batch)
+                evaluate_group_by_with_context(
+                    &self.buffer.group_by,
+                    batch,
+                    &self.evaluate_ctx,
+                )
             })?;
 
         let accumulator_args = self.group_by_metrics.time_aggregate_arguments(|| {
@@ -243,8 +259,9 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
                 .iter_mut()
                 .enumerate()
                 .map(|(idx, acc)| {
-                    self.aggregate_argument_metrics
-                        .time(idx, || acc.evaluate_compacted_args(batch))
+                    self.aggregate_argument_metrics.time(idx, || {
+                        acc.evaluate_compacted_args(batch, &self.evaluate_ctx)
+                    })
                 })
                 .collect::<Result<Vec<_>>>()
         })?;

@@ -92,9 +92,10 @@ use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, l
 use datafusion_physical_expr::projection::{ProjectionRef, combine_projections};
 use datafusion_physical_expr::{PhysicalExpr, PhysicalExprRef};
 
+use crate::common::evaluate_expressions_to_arrays_with_context;
 use datafusion_common::hash_utils::RandomState;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::fmt_sql;
-use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 use futures::TryStreamExt;
 use parking_lot::Mutex;
 
@@ -1842,6 +1843,7 @@ impl ExecutionPlan for HashJoinExec {
                 not_in,
                 array_map_created_count.clone(),
                 BuildMode::Ordinary,
+                context.evaluate_ctx(),
             ))
         };
 
@@ -1914,6 +1916,7 @@ impl ExecutionPlan for HashJoinExec {
                 probe_schema: right_stream.schema(),
                 column_indices: column_indices_after_projection,
                 fetch: self.fetch,
+                evaluate_ctx: context.evaluate_ctx(),
             };
             return Ok(RegularHashJoinStream::new(
                 build,
@@ -1965,6 +1968,7 @@ impl ExecutionPlan for HashJoinExec {
             build_accumulator,
             self.mode,
             self.fetch,
+            context.evaluate_ctx(),
         )))
     }
 
@@ -2999,8 +3003,11 @@ impl CollectLeftAccumulator {
     ///
     /// # Returns
     /// Ok(()) if the update succeeds, or an error if expression evaluation fails
-    fn update_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        let array = self.expr.evaluate(batch)?.into_array(batch.num_rows())?;
+    fn update_batch(&mut self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<()> {
+        let array = self
+            .expr
+            .evaluate_with_context(batch, ctx)?
+            .into_array(batch.num_rows())?;
         self.min.update_batch(std::slice::from_ref(&array))?;
         self.max.update_batch(std::slice::from_ref(&array))?;
         Ok(())
@@ -3239,6 +3246,7 @@ async fn collect_left_input(
     not_in: Option<NotIn>,
     array_map_created_count: Count,
     mode: BuildMode,
+    evaluate_ctx: EvaluateCtx,
 ) -> Result<CollectedBuild> {
     let schema = left_stream.schema();
     let prepared = mode == BuildMode::Prepared;
@@ -3258,7 +3266,7 @@ async fn collect_left_input(
         max_batch_rows = max_batch_rows.max(batch.num_rows());
         if let Some(accumulators) = &mut state.bounds_accumulators {
             for accumulator in accumulators {
-                accumulator.update_batch(&batch)?;
+                accumulator.update_batch(&batch, &evaluate_ctx)?;
             }
         }
         let batch_size = state.memory_counter.count_batch(&batch);
@@ -3332,6 +3340,7 @@ async fn collect_left_input(
         not_in,
         &array_map_created_count,
         prepared,
+        &evaluate_ctx,
     )
 }
 
@@ -3363,6 +3372,7 @@ fn build_in_memory(
     not_in: Option<NotIn>,
     array_map_created_count: &Count,
     prepared: bool,
+    evaluate_ctx: &EvaluateCtx,
 ) -> Result<CollectedBuild> {
     let is_phj_candidate = is_perfect_hash_join_candidate(on_left, schema)?;
 
@@ -3377,7 +3387,8 @@ fn build_in_memory(
     } else {
         concat_build_batches(schema, batches, input_bytes, &mut reservation, metrics)?
     };
-    let left_values = evaluate_expressions_to_arrays(on_left, &batch)?;
+    let left_values =
+        evaluate_expressions_to_arrays_with_context(on_left, &batch, evaluate_ctx)?;
 
     let join_hash_map = if let Some((min_val, max_val)) = array_map_key_range(
         bounds.as_ref(),
@@ -4658,6 +4669,7 @@ mod tests {
             None,
             Count::new(),
             BuildMode::Ordinary,
+            EvaluateCtx::default(),
         )
         .await?
         .into_legacy_left_data();

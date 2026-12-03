@@ -42,7 +42,9 @@ use datafusion_expr::{
     expr::{InList, InSubquery},
     utils::{iter_conjunction, iter_conjunction_owned},
 };
-use datafusion_physical_expr::{create_physical_expr, execution_props::ExecutionProps};
+use datafusion_physical_expr::{
+    EvaluateCtx, create_physical_expr, execution_props::ExecutionProps,
+};
 
 use super::inlist_simplifier::ShortenInListSimplifier;
 use super::utils::*;
@@ -724,10 +726,11 @@ impl ConstEvaluator {
                     false => Some(FieldMetadata::from(m)),
                 }
             });
-        let col_val = match phys_expr.evaluate(&DUMMY_BATCH) {
-            Ok(v) => v,
-            Err(err) => return ConstSimplifyResult::SimplifyRuntimeError(err, expr),
-        };
+        let col_val =
+            match phys_expr.evaluate_with_context(&DUMMY_BATCH, EvaluateCtx::empty()) {
+                Ok(v) => v,
+                Err(err) => return ConstSimplifyResult::SimplifyRuntimeError(err, expr),
+            };
         match col_val {
             ColumnarValue::Array(a) => {
                 if a.len() != 1 {

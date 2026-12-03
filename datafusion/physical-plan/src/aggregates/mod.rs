@@ -187,7 +187,9 @@ use datafusion_physical_expr_common::sort_expr::{
     LexOrdering, LexRequirement, OrderingRequirements, PhysicalSortRequirement,
 };
 
+use crate::common::evaluate_expressions_to_arrays_with_context;
 use datafusion_expr::utils::AggregateOrderSensitivity;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 use itertools::Itertools;
 pub use optimizations::topk_types_supported;
@@ -3419,16 +3421,27 @@ pub fn evaluate_group_by(
     group_by: &PhysicalGroupBy,
     batch: &RecordBatch,
 ) -> Result<Vec<Vec<ArrayRef>>> {
+    evaluate_group_by_with_context(group_by, batch, EvaluateCtx::empty())
+}
+
+/// Like [`evaluate_group_by`], but evaluates the expressions with `ctx`.
+pub fn evaluate_group_by_with_context(
+    group_by: &PhysicalGroupBy,
+    batch: &RecordBatch,
+    ctx: &EvaluateCtx,
+) -> Result<Vec<Vec<ArrayRef>>> {
     let max_ordinal = max_duplicate_ordinal(&group_by.groups);
     let mut ordinal_per_pattern: HashMap<&[bool], usize> =
         HashMap::with_capacity(group_by.groups.len());
-    let exprs = evaluate_expressions_to_arrays(
+    let exprs = evaluate_expressions_to_arrays_with_context(
         group_by.expr.iter().map(|(expr, _)| expr),
         batch,
+        ctx,
     )?;
-    let null_exprs = evaluate_expressions_to_arrays(
+    let null_exprs = evaluate_expressions_to_arrays_with_context(
         group_by.null_expr.iter().map(|(expr, _)| expr),
         batch,
+        ctx,
     )?;
 
     group_by

@@ -18,8 +18,8 @@ use datafusion_execution::{
 use datafusion_expr::{JoinType, Operator};
 use datafusion_physical_expr::equivalence::join_equivalence_properties;
 use datafusion_physical_expr::{
-    Distribution, LexOrdering, OrderingRequirements, PhysicalExpr, PhysicalExprRef,
-    PhysicalSortExpr,
+    Distribution, EvaluateCtx, LexOrdering, OrderingRequirements, PhysicalExpr,
+    PhysicalExprRef, PhysicalSortExpr,
 };
 use datafusion_physical_expr_common::physical_expr::fmt_sql;
 use futures::{StreamExt, TryStreamExt};
@@ -511,6 +511,7 @@ impl PiecewiseMergeJoinExec {
                 metrics.clone(),
                 reservation,
                 streamed_partitions,
+                context.evaluate_ctx(),
             ))
         })?;
 
@@ -726,21 +727,25 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                     reservation,
                     Arc::clone(context.memory_pool()),
                     descending,
+                    context.evaluate_ctx(),
                 ))
             })?;
 
             let streamed = self.streamed.execute(partition, Arc::clone(&context))?;
 
-            return Ok(Box::pin(RightExistencePWMJStream::try_new(
-                Arc::clone(&self.schema),
-                on_streamed,
-                self.join_type,
-                self.operator,
-                streamed,
-                extreme_fut,
-                metrics,
-                batch_size,
-            )));
+            return Ok(Box::pin(
+                RightExistencePWMJStream::try_new(
+                    Arc::clone(&self.schema),
+                    on_streamed,
+                    self.join_type,
+                    self.operator,
+                    streamed,
+                    extreme_fut,
+                    metrics,
+                    batch_size,
+                )
+                .with_evaluate_ctx(context.evaluate_ctx()),
+            ));
         }
 
         match self.join_type {
@@ -753,17 +758,20 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                 )?;
                 let streamed = self.streamed.execute(partition, Arc::clone(&context))?;
 
-                Ok(Box::pin(ExistencePWMJStream::try_new(
-                    Arc::clone(&self.schema),
-                    on_streamed,
-                    self.join_type,
-                    self.operator,
-                    streamed,
-                    buffered_side,
-                    self.sort_options,
-                    metrics,
-                    batch_size,
-                )))
+                Ok(Box::pin(
+                    ExistencePWMJStream::try_new(
+                        Arc::clone(&self.schema),
+                        on_streamed,
+                        self.join_type,
+                        self.operator,
+                        streamed,
+                        buffered_side,
+                        self.sort_options,
+                        metrics,
+                        batch_size,
+                    )
+                    .with_evaluate_ctx(context.evaluate_ctx()),
+                ))
             }
             JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
                 let buffered_side = self.buffered_side(
@@ -774,18 +782,21 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                 )?;
                 let streamed = self.streamed.execute(partition, Arc::clone(&context))?;
 
-                Ok(Box::pin(ClassicPWMJStream::try_new(
-                    Arc::clone(&self.schema),
-                    on_streamed,
-                    self.join_type,
-                    self.operator,
-                    streamed,
-                    buffered_side,
-                    PiecewiseMergeJoinStreamState::WaitBufferedSide,
-                    self.sort_options,
-                    metrics,
-                    batch_size,
-                )))
+                Ok(Box::pin(
+                    ClassicPWMJStream::try_new(
+                        Arc::clone(&self.schema),
+                        on_streamed,
+                        self.join_type,
+                        self.operator,
+                        streamed,
+                        buffered_side,
+                        PiecewiseMergeJoinStreamState::WaitBufferedSide,
+                        self.sort_options,
+                        metrics,
+                        batch_size,
+                    )
+                    .with_evaluate_ctx(context.evaluate_ctx()),
+                ))
             }
             JoinType::RightSemi | JoinType::RightAnti | JoinType::RightMark => {
                 unreachable!(
@@ -983,6 +994,7 @@ async fn build_buffered_data(
     metrics: BuildProbeJoinMetrics,
     reservation: MemoryReservation,
     remaining_partitions: usize,
+    evaluate_ctx: EvaluateCtx,
 ) -> Result<BufferedSideData> {
     let schema = buffered.schema();
 
@@ -1005,7 +1017,7 @@ async fn build_buffered_data(
 
     // Evaluate physical expression on the buffered side.
     let buffered_values = on_buffered
-        .evaluate(&single_batch)?
+        .evaluate_with_context(&single_batch, &evaluate_ctx)?
         .into_array(single_batch.num_rows())?;
 
     // We add the single batch size + the memory of the join keys
@@ -1114,6 +1126,7 @@ async fn partition_extreme(
     metrics: BuildProbeJoinMetrics,
     reservation: MemoryReservation,
     descending: bool,
+    evaluate_ctx: EvaluateCtx,
 ) -> Result<Option<ArrayRef>> {
     let mut extreme: Option<ArrayRef> = None;
 
@@ -1121,7 +1134,9 @@ async fn partition_extreme(
         metrics.build_input_batches.add(1);
         metrics.build_input_rows.add(batch.num_rows());
 
-        let keys = on_buffered.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let keys = on_buffered
+            .evaluate_with_context(&batch, &evaluate_ctx)?
+            .into_array(batch.num_rows())?;
 
         // Reduced and dropped within this iteration, but as wide as the batch, and every
         // partition folds one of these at once. Resized rather than grown, so what the pool
@@ -1143,6 +1158,7 @@ async fn partition_extreme(
 /// A min/max combines across partitions, so this side needs no single-partition funnel --
 /// `input_distribution_requirements` asks for `UnspecifiedDistribution` here and the partitions
 /// are folded independently, each in its own spawned task.
+#[expect(clippy::too_many_arguments)]
 async fn build_buffered_extreme(
     buffered_streams: Vec<SendableRecordBatchStream>,
     buffered_schema: SchemaRef,
@@ -1151,6 +1167,7 @@ async fn build_buffered_extreme(
     reservation: MemoryReservation,
     memory_pool: Arc<dyn MemoryPool>,
     descending: bool,
+    evaluate_ctx: EvaluateCtx,
 ) -> Result<BufferedExtreme> {
     let tasks: Vec<_> = buffered_streams
         .into_iter()
@@ -1170,6 +1187,7 @@ async fn build_buffered_extreme(
                 metrics,
                 reservation,
                 descending,
+                evaluate_ctx.clone(),
             ))
         })
         .collect();
@@ -1195,7 +1213,9 @@ async fn build_buffered_extreme(
         Some(extreme) => extreme,
         None => {
             let empty = RecordBatch::new_empty(buffered_schema);
-            let keys = on_buffered.evaluate(&empty)?.into_array(0)?;
+            let keys = on_buffered
+                .evaluate_with_context(&empty, &evaluate_ctx)?
+                .into_array(0)?;
             extreme_key(&keys, descending)?
         }
     };

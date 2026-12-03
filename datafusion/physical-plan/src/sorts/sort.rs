@@ -47,6 +47,7 @@ use crate::{
     PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream, Statistics,
 };
 
+use crate::common::evaluate_to_sort_column_with_context;
 use arrow::array::{RecordBatch, RecordBatchOptions};
 use arrow::compute::{concat_batches, lexsort_to_indices, take_arrays};
 use arrow::datatypes::{DataType, SchemaRef};
@@ -65,9 +66,9 @@ use datafusion_execution::memory_pool::{
     MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation, MergeMemoryPool,
 };
 use datafusion_execution::runtime_env::RuntimeEnv;
-use datafusion_physical_expr::LexOrdering;
 use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, lit};
+use datafusion_physical_expr::{EvaluateCtx, LexOrdering};
 
 use futures::{Stream, StreamExt, TryStreamExt};
 use log::{debug, trace};
@@ -321,6 +322,7 @@ struct ExternalSorter {
     /// Shared by the owning SortExec's partitions. Initialized on the runtime
     /// that polls the sort, which may differ from the one calling `execute`.
     sort_concurrency: Arc<OnceLock<SortConcurrency>>,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl ExternalSorter {
@@ -384,7 +386,13 @@ impl ExternalSorter {
             partitions_reading_input: Arc::new(AtomicUsize::new(1)),
             reading_input: true,
             sort_concurrency: Arc::new(OnceLock::new()),
+            evaluate_ctx: EvaluateCtx::default(),
         })
+    }
+
+    fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Share the count of partitions still reading their input with the
@@ -483,6 +491,7 @@ impl ExternalSorter {
                     Arc::clone(&self.runtime.memory_pool),
                     other_partitions_reading,
                 )
+                .with_evaluate_ctx(self.evaluate_ctx.clone())
                 .build()
         } else {
             // Final output needs no reserve for future spills. Return unused
@@ -822,6 +831,7 @@ impl ExternalSorter {
             .with_batch_size(self.batch_size)
             .with_fetch(None)
             .with_reservation(self.merge_reservation.new_empty())
+            .with_evaluate_ctx(self.evaluate_ctx.clone())
             .build()
     }
 
@@ -1087,6 +1097,7 @@ impl ExternalSorter {
         }
 
         let expressions = self.expr.clone();
+        let evaluate_ctx = self.evaluate_ctx.clone();
         let merge_pool = Arc::clone(&self.merge_pool);
         let elapsed_compute = self.metrics.baseline.elapsed_compute().clone();
         // Set when `merge_run_batch_size` split this run
@@ -1101,8 +1112,12 @@ impl ExternalSorter {
             let schema = batch.schema();
 
             // Sort the batch immediately and get all output batches
-            let mut sorted_batches =
-                sort_batch_chunked(&batch, &expressions, batch_size)?;
+            let mut sorted_batches = sort_batch_chunked_with_context(
+                &batch,
+                &expressions,
+                batch_size,
+                &evaluate_ctx,
+            )?;
             // `take` keeps the data buffers of view arrays, so splitting would
             // charge every batch for all of them.
             if split && sorted_batches.len() > 1 {
@@ -1392,9 +1407,19 @@ pub fn sort_batch(
     expressions: &LexOrdering,
     fetch: Option<usize>,
 ) -> Result<RecordBatch> {
+    sort_batch_with_context(batch, expressions, fetch, EvaluateCtx::empty())
+}
+
+/// Like [`sort_batch`], but evaluates the sort expressions with `ctx`.
+pub fn sort_batch_with_context(
+    batch: &RecordBatch,
+    expressions: &LexOrdering,
+    fetch: Option<usize>,
+    ctx: &EvaluateCtx,
+) -> Result<RecordBatch> {
     let sort_columns = expressions
         .iter()
-        .map(|expr| expr.evaluate_to_sort_column(batch))
+        .map(|expr| evaluate_to_sort_column_with_context(expr, batch, ctx))
         .collect::<Result<Vec<_>>>()?;
 
     let indices = lexsort_to_indices(&sort_columns, fetch)?;
@@ -1416,7 +1441,19 @@ pub fn sort_batch_chunked(
     expressions: &LexOrdering,
     batch_size: usize,
 ) -> Result<Vec<RecordBatch>> {
-    IncrementalSortIterator::new(batch.clone(), expressions.clone(), batch_size).collect()
+    sort_batch_chunked_with_context(batch, expressions, batch_size, EvaluateCtx::empty())
+}
+
+/// Like [`sort_batch_chunked`], but evaluates the sort expressions with `ctx`.
+pub fn sort_batch_chunked_with_context(
+    batch: &RecordBatch,
+    expressions: &LexOrdering,
+    batch_size: usize,
+    ctx: &EvaluateCtx,
+) -> Result<Vec<RecordBatch>> {
+    IncrementalSortIterator::new(batch.clone(), expressions.clone(), batch_size)
+        .with_evaluate_ctx(ctx.clone())
+        .collect()
 }
 
 /// Sort execution plan.
@@ -1960,7 +1997,8 @@ impl ExecutionPlan for SortExec {
                     context.runtime_env(),
                     &self.metrics_set,
                     Arc::clone(&unwrap_or_internal_err!(filter)),
-                )?;
+                )?
+                .with_evaluate_ctx(context.evaluate_ctx());
                 Ok(Box::pin(RecordBatchStreamAdapter::new(
                     self.schema(),
                     futures::stream::once(async move {
@@ -1989,6 +2027,7 @@ impl ExecutionPlan for SortExec {
                     &self.metrics_set,
                     context.runtime_env(),
                 )?
+                .with_evaluate_ctx(context.evaluate_ctx())
                 .with_partitions_reading_input(Arc::clone(
                     self.partitions_reading_input.get_or_init(|| {
                         Arc::new(AtomicUsize::new(
