@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -611,7 +612,17 @@ impl PhysicalExpr for CastExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let value = self.expr.evaluate(batch)?;
+        crate::physical_expr::with_ambient_ctx(|ctx| {
+            self.evaluate_with_context(batch, ctx)
+        })
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        let value = self.expr.evaluate_with_context(batch, ctx)?;
         let cast_options = self.cast_options();
         value
             .cast_to(self.cast_type(), Some(&cast_options))

@@ -10,6 +10,7 @@ use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use criterion::{Criterion, criterion_group, criterion_main};
 use datafusion_common::ScalarValue;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::expressions::{col, in_list, lit};
 use rand::distr::Alphanumeric;
@@ -27,7 +28,12 @@ fn do_bench(c: &mut Criterion, name: &str, values: ArrayRef, exprs: &[ScalarValu
     let batch = RecordBatch::try_new(Arc::new(schema), vec![values]).unwrap();
 
     c.bench_function(name, |b| {
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate_with_context(black_box(&batch), EvaluateCtx::empty())
+                    .unwrap(),
+            )
+        })
     });
 }
 
@@ -251,7 +257,12 @@ fn do_bench_with_columns(
     let batch = RecordBatch::try_new(Arc::new(schema), columns).unwrap();
 
     c.bench_function(name, |b| {
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate_with_context(black_box(&batch), EvaluateCtx::empty())
+                    .unwrap(),
+            )
+        })
     });
 }
 

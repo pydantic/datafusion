@@ -15,6 +15,7 @@ use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion_common::cast::as_boolean_array;
 use datafusion_common::{Result, ScalarValue, internal_err};
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::expressions::Literal;
 use datafusion_physical_expr::utils::collect_columns;
 use datafusion_physical_expr_common::utils::scatter;
@@ -89,12 +90,13 @@ impl AggregateArgument {
     pub(in crate::aggregates) fn evaluate(
         &mut self,
         batch: &RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<ArrayRef> {
         match &mut self.literal {
             Some(literal) => literal.array_of_size(batch.num_rows()),
             None => self
                 .expr
-                .evaluate(batch)?
+                .evaluate_with_context(batch, ctx)?
                 .into_array_of_size(batch.num_rows()),
         }
     }
@@ -116,10 +118,11 @@ impl AggregateArgument {
         batch: &RecordBatch,
         selection: &BooleanArray,
         selected: &RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<ArrayRef> {
         let num_rows = batch.num_rows();
         if selected.num_rows() == num_rows {
-            return self.evaluate(batch);
+            return self.evaluate(batch, ctx);
         }
         if selected.num_rows() == 0 {
             // A fallible expression may fail even for an empty batch, so it
@@ -128,7 +131,7 @@ impl AggregateArgument {
         }
         match &mut self.literal {
             Some(literal) => literal.array_of_size(num_rows),
-            None => scatter(selection, self.evaluate(selected)?.as_ref()),
+            None => scatter(selection, self.evaluate(selected, ctx)?.as_ref()),
         }
     }
 }
@@ -199,8 +202,9 @@ impl AggregateFilter {
     pub(in crate::aggregates) fn evaluate(
         &self,
         batch: &RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<AggregateSelection> {
-        let selection = match self.predicate.evaluate(batch)? {
+        let selection = match self.predicate.evaluate_with_context(batch, ctx)? {
             ColumnarValue::Scalar(ScalarValue::Boolean(Some(true))) => {
                 return Ok(AggregateSelection::All);
             }
@@ -375,8 +379,8 @@ mod tests {
     fn literal_array_is_reused_across_batches() -> Result<()> {
         let mut argument = AggregateArgument::try_new(lit(1i32), batch(0).schema_ref())?;
 
-        let first = argument.evaluate(&batch(4))?;
-        let smaller = argument.evaluate(&batch(3))?;
+        let first = argument.evaluate(&batch(4), EvaluateCtx::empty())?;
+        let smaller = argument.evaluate(&batch(3), EvaluateCtx::empty())?;
         assert_eq!(
             smaller.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![1; 3])
@@ -384,15 +388,19 @@ mod tests {
         assert_eq!(values_ptr(&smaller), values_ptr(&first));
 
         // A larger batch builds a longer array, which serves later batches
-        let larger = argument.evaluate(&batch(6))?;
+        let larger = argument.evaluate(&batch(6), EvaluateCtx::empty())?;
         assert_eq!(
             larger.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![1; 6])
         );
-        let after_larger = argument.evaluate(&batch(5))?;
+        let after_larger = argument.evaluate(&batch(5), EvaluateCtx::empty())?;
         assert_eq!(values_ptr(&after_larger), values_ptr(&larger));
 
-        assert!(argument.evaluate(&batch(0))?.is_empty());
+        assert!(
+            argument
+                .evaluate(&batch(0), EvaluateCtx::empty())?
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -401,8 +409,8 @@ mod tests {
         let mut argument =
             AggregateArgument::try_new(lit("x".repeat(1024)), batch(0).schema_ref())?;
 
-        let first = argument.evaluate(&batch(2048))?;
-        let second = argument.evaluate(&batch(2048))?;
+        let first = argument.evaluate(&batch(2048), EvaluateCtx::empty())?;
+        let second = argument.evaluate(&batch(2048), EvaluateCtx::empty())?;
         assert_eq!(first.as_ref(), second.as_ref());
         assert_ne!(
             first.as_string::<i32>().values().as_ptr(),
@@ -416,12 +424,12 @@ mod tests {
         let schema = batch(0).schema();
         let mut argument = AggregateArgument::try_new(col("a", &schema)?, &schema)?;
 
-        let first = argument.evaluate(&batch(3))?;
+        let first = argument.evaluate(&batch(3), EvaluateCtx::empty())?;
         assert_eq!(
             first.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![0, 1, 2])
         );
-        let second = argument.evaluate(&batch(2))?;
+        let second = argument.evaluate(&batch(2), EvaluateCtx::empty())?;
         assert_eq!(
             second.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![0, 1])
@@ -465,8 +473,8 @@ mod tests {
         assert_eq!(selected.column(1).len(), 2);
         assert_eq!(selected.schema().field(1).name(), "b");
         assert_eq!(
-            argument.evaluate(&selected)?.as_ref(),
-            argument.evaluate(&expected)?.as_ref()
+            argument.evaluate(&selected, EvaluateCtx::empty())?.as_ref(),
+            argument.evaluate(&expected, EvaluateCtx::empty())?.as_ref()
         );
 
         // The schema of the selected rows is reused for later batches.

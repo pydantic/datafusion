@@ -21,7 +21,7 @@ use datafusion_expr::interval_arithmetic::Interval;
 use datafusion_expr::sort_properties::ExprProperties;
 #[expect(deprecated)]
 use datafusion_expr::statistics::Distribution;
-use datafusion_physical_expr::PhysicalExpr;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr};
 use datafusion_physical_expr_common::physical_expr::fmt_sql;
 
 use stabby::string::String as SString;
@@ -563,6 +563,26 @@ impl PhysicalExpr for ForeignPhysicalExpr {
             df_result!((self.expr.evaluate)(&self.expr, batch))
                 .and_then(ColumnarValue::try_from)
         }
+    }
+
+    // `EvaluateCtx` holds `dyn Any` state that cannot cross the FFI boundary,
+    // and the ambient thread-local is not shared with the foreign library, so
+    // the foreign expression always runs without a context.
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        self.evaluate(batch)
+    }
+
+    fn evaluate_selection_with_context(
+        &self,
+        batch: &RecordBatch,
+        selection: &BooleanArray,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        self.evaluate_selection(batch, selection)
     }
 
     fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> {

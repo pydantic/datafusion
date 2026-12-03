@@ -20,7 +20,9 @@ use datafusion_common::tree_node::TreeNodeRecursion;
 use datafusion_common::{Result, not_impl_err};
 use datafusion_execution::memory_pool::MemoryPool;
 use datafusion_physical_expr::projection::ProjectionExprs;
-use datafusion_physical_expr::{EquivalenceProperties, LexOrdering, PhysicalExpr};
+use datafusion_physical_expr::{
+    EquivalenceProperties, EvaluateCtx, LexOrdering, PhysicalExpr,
+};
 use datafusion_physical_plan::DisplayFormatType;
 use datafusion_physical_plan::SortOrderPushdownResult;
 use datafusion_physical_plan::filter_pushdown::{FilterPushdownPropagation, PushedDown};
@@ -104,6 +106,17 @@ pub trait FileSource: Any + Send + Sync {
         &self,
         _memory_pool: &Arc<dyn MemoryPool>,
     ) -> Option<Arc<dyn FileSource>> {
+        None
+    }
+
+    /// Returns a copy of this source that evaluates the expressions it runs
+    /// while scanning (for example pushed-down filters) with `ctx`, or `None`
+    /// (the default) when the source evaluates no expressions.
+    ///
+    /// Called with [`TaskContext::evaluate_ctx`] before the scan is opened.
+    ///
+    /// [`TaskContext::evaluate_ctx`]: datafusion_execution::TaskContext::evaluate_ctx
+    fn with_evaluate_ctx(&self, _ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
         None
     }
 

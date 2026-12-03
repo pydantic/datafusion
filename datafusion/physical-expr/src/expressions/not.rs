@@ -4,6 +4,7 @@
 
 //! Not expression
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -66,7 +67,17 @@ impl PhysicalExpr for NotExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        match self.arg.evaluate(batch)? {
+        crate::physical_expr::with_ambient_ctx(|ctx| {
+            self.evaluate_with_context(batch, ctx)
+        })
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        match self.arg.evaluate_with_context(batch, ctx)? {
             ColumnarValue::Array(array) => {
                 let array = as_boolean_array(&array)?;
                 Ok(ColumnarValue::Array(Arc::new(

@@ -56,8 +56,8 @@ use datafusion_physical_expr::expressions::{
 use datafusion_physical_expr::intervals::utils::check_statistics_support;
 use datafusion_physical_expr::utils::collect_columns;
 use datafusion_physical_expr::{
-    AcrossPartitions, AnalysisContext, ConstExpr, ExprBoundaries, PhysicalExpr, analyze,
-    conjunction, conjunction_opt, split_conjunction,
+    AcrossPartitions, AnalysisContext, ConstExpr, EvaluateCtx, ExprBoundaries,
+    PhysicalExpr, analyze, conjunction, conjunction_opt, split_conjunction,
 };
 
 use datafusion_physical_expr_common::physical_expr::fmt_sql;
@@ -769,9 +769,11 @@ impl ExecutionPlan for FilterExec {
             context.task_id()
         );
         let metrics = FilterExecMetrics::new(&self.metrics, partition);
+        let evaluate_ctx = context.evaluate_ctx();
         Ok(Box::pin(FilterExecStream {
             schema: self.schema(),
             predicate: Arc::clone(&self.predicate),
+            evaluate_ctx,
             input: self.input.execute(partition, context)?,
             metrics,
             projection: self.projection.clone(),
@@ -1934,6 +1936,7 @@ struct FilterExecStream {
     schema: SchemaRef,
     /// The expression to filter on. This expression must evaluate to a boolean value.
     predicate: Arc<dyn PhysicalExpr>,
+    evaluate_ctx: EvaluateCtx,
     /// The input partition to filter.
     input: SendableRecordBatchStream,
     /// Runtime metrics recording
@@ -1969,16 +1972,26 @@ pub fn batch_filter(
     batch: &RecordBatch,
     predicate: &Arc<dyn PhysicalExpr>,
 ) -> Result<RecordBatch> {
-    filter_and_project(batch, predicate, None)
+    batch_filter_with_context(batch, predicate, EvaluateCtx::empty())
+}
+
+/// Like [`batch_filter`], but evaluates `predicate` with `ctx`.
+pub fn batch_filter_with_context(
+    batch: &RecordBatch,
+    predicate: &Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
+) -> Result<RecordBatch> {
+    filter_and_project(batch, predicate, None, ctx)
 }
 
 fn filter_and_project(
     batch: &RecordBatch,
     predicate: &Arc<dyn PhysicalExpr>,
     projection: Option<&[usize]>,
+    ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
     predicate
-        .evaluate(batch)
+        .evaluate_with_context(batch, ctx)
         .and_then(|v| v.into_array(batch.num_rows()))
         .and_then(|array| {
             Ok(match (as_boolean_array(&array), projection) {
@@ -2030,7 +2043,7 @@ impl Stream for FilterExecStream {
                 Some(Ok(batch)) => {
                     let timer = elapsed_compute.timer();
                     let status = self.predicate.as_ref()
-                        .evaluate(&batch)
+                        .evaluate_with_context(&batch, &self.evaluate_ctx)
                         .and_then(|v| v.into_array(batch.num_rows()))
                         .and_then(|array| {
                             Ok(match self.projection.as_ref()  {

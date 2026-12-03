@@ -17,6 +17,7 @@ use datafusion_common::hash_utils::{create_hashes, with_hashes};
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::ColumnarValue;
 use datafusion_expr_common::dyn_eq::DynHash;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::{PhysicalExpr, PhysicalExprRef};
 
 use crate::joins::array_map::ArrayMap;
@@ -167,10 +168,18 @@ impl PhysicalExpr for HashExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        self.evaluate_with_context(batch, &EvaluateCtx::current().unwrap_or_default())
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let num_rows = batch.num_rows();
 
         // Evaluate columns
-        let keys_values = evaluate_columns(&self.on_columns, batch)?;
+        let keys_values = evaluate_columns(&self.on_columns, batch, ctx)?;
 
         // Compute hashes
         let mut hashes_buffer = vec![0; num_rows];
@@ -617,8 +626,16 @@ impl PhysicalExpr for HashTableLookupExpr {
     }
 
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        self.evaluate_with_context(batch, &EvaluateCtx::current().unwrap_or_default())
+    }
+
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         // Evaluate columns
-        let join_keys = evaluate_columns(&self.on_columns, batch)?;
+        let join_keys = evaluate_columns(&self.on_columns, batch, ctx)?;
 
         match &self.lookup {
             Lookup::Single(map) => {
@@ -697,11 +714,12 @@ impl PhysicalExpr for HashTableLookupExpr {
 fn evaluate_columns(
     columns: &[PhysicalExprRef],
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     let num_rows = batch.num_rows();
     columns
         .iter()
-        .map(|c| c.evaluate(batch)?.into_array(num_rows))
+        .map(|c| c.evaluate_with_context(batch, ctx)?.into_array(num_rows))
         .collect()
 }
 

@@ -34,7 +34,7 @@ use datafusion_execution::{
     runtime_env::RuntimeEnv,
 };
 use datafusion_physical_expr::{
-    PhysicalExpr,
+    EvaluateCtx, PhysicalExpr,
     expressions::{BinaryExpr, DynamicFilterPhysicalExpr, is_not_null, is_null, lit},
 };
 use datafusion_physical_expr_common::sort_expr::{LexOrdering, PhysicalSortExpr};
@@ -124,6 +124,7 @@ pub struct TopK {
     /// to be greater (by byte order, after row conversion) than the top K,
     /// which means the top K won't change and the computation can be finished early.
     pub(crate) finished: bool,
+    evaluate_ctx: EvaluateCtx,
 }
 
 /// For more background, please also see the [Dynamic Filters: Passing Information Between Operators During Execution for 25x Faster Queries blog]
@@ -261,11 +262,12 @@ impl<'a> TopKHeapBoundary<'a> {
     fn threshold_values(
         &self,
         sort_exprs: &[PhysicalSortExpr],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<ScalarValue>> {
         let mut scalar_values = Vec::with_capacity(sort_exprs.len());
         let row = self.batch.slice(self.row.index, 1);
         for sort_expr in sort_exprs {
-            let value = sort_expr.expr.evaluate(&row)?;
+            let value = sort_expr.expr.evaluate_with_context(&row, ctx)?;
 
             let scalar = match value {
                 ColumnarValue::Scalar(scalar) => scalar,
@@ -397,7 +399,15 @@ impl TopK {
             common_sort_prefix: Arc::from(common_sort_prefix),
             finished: false,
             filter,
+            evaluate_ctx: EvaluateCtx::default(),
         })
+    }
+
+    /// Sets the [`EvaluateCtx`] used to evaluate the sort expressions and
+    /// the dynamic filter.
+    pub fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Insert `batch`, remembering if any of its values are among
@@ -411,7 +421,7 @@ impl TopK {
 
         // If a filter is provided, update it with the new rows
         let filter = self.filter.read().expr.current()?;
-        let filtered = filter.evaluate(&batch)?;
+        let filtered = filter.evaluate_with_context(&batch, &self.evaluate_ctx)?;
         let num_rows = batch.num_rows();
         let array = filtered.into_array(num_rows)?;
         let mut filter = array.as_boolean().clone();
@@ -427,7 +437,9 @@ impl TopK {
             .expr
             .iter()
             .map(|expr| {
-                let value = expr.expr.evaluate(&batch)?;
+                let value = expr
+                    .expr
+                    .evaluate_with_context(&batch, &self.evaluate_ctx)?;
                 value.into_array(num_rows)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -574,7 +586,7 @@ impl TopK {
         let boundary = self.heap_boundary(boundary_row.row)?;
 
         // Extract scalar values BEFORE acquiring lock to reduce critical section
-        let thresholds = boundary.threshold_values(&self.expr)?;
+        let thresholds = boundary.threshold_values(&self.expr, &self.evaluate_ctx)?;
 
         // Build the filter expression OUTSIDE any synchronization
         let predicate = Self::build_filter_expression(&self.expr, &thresholds)?;
@@ -600,7 +612,7 @@ impl TopK {
         if let Some(pred) = predicate
             && !pred.eq(&lit(true))
         {
-            filter.expr.update(pred)?;
+            filter.expr.update_for_run(&self.evaluate_ctx, pred)?;
         }
 
         Ok(())
@@ -825,7 +837,11 @@ impl TopK {
         let prefix_columns: Vec<ArrayRef> = self
             .common_sort_prefix
             .iter()
-            .map(|expr| expr.expr.evaluate(&row)?.into_array(1))
+            .map(|expr| {
+                expr.expr
+                    .evaluate_with_context(&row, &self.evaluate_ctx)?
+                    .into_array(1)
+            })
             .collect::<Result<_>>()?;
 
         prefix_converter.append(scratch, &prefix_columns)?;
@@ -847,6 +863,7 @@ impl TopK {
             common_sort_prefix: _,
             finished: _,
             filter,
+            evaluate_ctx: _,
         } = self;
         let _timer = metrics.baseline.elapsed_compute().timer(); // time updated on drop
 
@@ -1833,6 +1850,7 @@ struct PartitionedTopKCore<S> {
     index_bytes: usize,
     k: usize,
     batch_size: usize,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl<S: StoreSlots> PartitionedTopKCore<S> {
@@ -1888,6 +1906,7 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
             index_bytes: 0,
             k,
             batch_size,
+            evaluate_ctx: EvaluateCtx::default(),
         })
     }
 
@@ -1900,7 +1919,10 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
         let pk_arrays: Vec<ArrayRef> = self
             .partition_exprs
             .iter()
-            .map(|e| e.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.evaluate_with_context(batch, &self.evaluate_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.partition_scratch_rows.clear();
         self.partition_converter
@@ -1909,7 +1931,11 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
         let ob_arrays: Vec<ArrayRef> = self
             .expr
             .iter()
-            .map(|e| e.expr.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.expr
+                    .evaluate_with_context(batch, &self.evaluate_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.scratch_rows.clear();
         self.row_converter
@@ -2058,6 +2084,11 @@ impl PartitionedTopK {
                 ranked_schema,
             )?,
         })
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.core.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Encode the partition and ORDER BY columns once each for the whole batch,
@@ -2455,6 +2486,11 @@ impl PartitionedTopKRank {
         })
     }
 
+    pub(crate) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.core.evaluate_ctx = evaluate_ctx;
+        self
+    }
+
     /// Encode the partition and ORDER BY columns once each for the whole batch,
     /// run every row through its partition's rank classifier, then register
     /// the admitted rows in the shared store with one gather.
@@ -2810,6 +2846,7 @@ pub(crate) struct PartitionedTopKDenseRank {
     output_schema: SchemaRef,
     k: usize,
     batch_size: usize,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl PartitionedTopKDenseRank {
@@ -2858,7 +2895,13 @@ impl PartitionedTopKDenseRank {
             store: RecordBatchStore::new(),
             k,
             batch_size,
+            evaluate_ctx: EvaluateCtx::default(),
         })
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Encode PARTITION BY and ORDER BY columns once, demultiplex the
@@ -2886,7 +2929,10 @@ impl PartitionedTopKDenseRank {
         let pk_arrays: Vec<ArrayRef> = self
             .partition_exprs
             .iter()
-            .map(|e| e.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.evaluate_with_context(batch, &self.evaluate_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.partition_scratch_rows.clear();
         self.partition_converter
@@ -2914,7 +2960,11 @@ impl PartitionedTopKDenseRank {
         let ob_arrays: Vec<ArrayRef> = self
             .expr
             .iter()
-            .map(|e| e.expr.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.expr
+                    .evaluate_with_context(batch, &self.evaluate_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.scratch_rows.clear();
         self.row_converter
@@ -3069,6 +3119,7 @@ impl PartitionedTopKDenseRank {
             store,
             k: _,
             batch_size,
+            evaluate_ctx: _,
         } = self;
         let _timer = metrics.baseline.elapsed_compute().timer();
 

@@ -17,8 +17,8 @@ use datafusion_common::utils::compact_dictionary;
 use datafusion_common::{Result, internal_err};
 use datafusion_execution::memory_pool::proxy::VecAllocExt;
 use datafusion_expr::{AggregateMetrics, EmitTo, GroupsAccumulator};
-use datafusion_physical_expr::GroupsAccumulatorAdapter;
 use datafusion_physical_expr::aggregate::AggregateFunctionExpr;
+use datafusion_physical_expr::{EvaluateCtx, GroupsAccumulatorAdapter};
 use log::debug;
 
 use crate::PhysicalExpr;
@@ -31,8 +31,8 @@ use crate::aggregates::group_values::{
 };
 use crate::aggregates::order::GroupClustering;
 use crate::aggregates::{
-    AggregateExec, PhysicalGroupBy, aggregate_expressions, evaluate_group_by,
-    group_id_array, max_duplicate_ordinal,
+    AggregateExec, PhysicalGroupBy, aggregate_expressions,
+    evaluate_group_by_with_context, group_id_array, max_duplicate_ordinal,
 };
 
 use super::AggregateTableMetrics;
@@ -127,6 +127,8 @@ pub(in crate::aggregates) struct AggregateHashTable<AggrMode> {
     /// Lifecycle-specific state: building stage / outputting stage.
     pub(super) state: AggregateHashTableState,
 
+    pub(super) evaluate_ctx: EvaluateCtx,
+
     pub(super) _mode: PhantomData<AggrMode>,
 }
 
@@ -192,8 +194,17 @@ impl<AggrMode> AggregateHashTable<AggrMode> {
                 batch_group_indices: Default::default(),
                 accumulators,
             }),
+            evaluate_ctx: EvaluateCtx::default(),
             _mode: PhantomData,
         })
+    }
+
+    pub(in crate::aggregates) fn with_evaluate_ctx(
+        mut self,
+        evaluate_ctx: EvaluateCtx,
+    ) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// See comments in [`EvaluatedAggregateBatch`]
@@ -203,9 +214,10 @@ impl<AggrMode> AggregateHashTable<AggrMode> {
     ) -> Result<EvaluatedAggregateBatch> {
         let state = self.state.building_mut();
         // Outer vec: one per grouping set; inner vec: group-by expressions.
-        let grouping_set_args = self
-            .group_by_metrics
-            .time_group_key_preparation(|| evaluate_group_by(&state.group_by, batch))?;
+        let grouping_set_args =
+            self.group_by_metrics.time_group_key_preparation(|| {
+                evaluate_group_by_with_context(&state.group_by, batch, &self.evaluate_ctx)
+            })?;
 
         // The evaluated args for each accumulator.
         let accumulator_args = self.group_by_metrics.time_aggregate_arguments(|| {
@@ -214,8 +226,9 @@ impl<AggrMode> AggregateHashTable<AggrMode> {
                 .iter_mut()
                 .enumerate()
                 .map(|(idx, acc)| {
-                    self.aggregate_argument_metrics
-                        .time(idx, || acc.evaluate_compacted_args(batch))
+                    self.aggregate_argument_metrics.time(idx, || {
+                        acc.evaluate_compacted_args(batch, &self.evaluate_ctx)
+                    })
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
@@ -788,11 +801,12 @@ impl HashAggregateAccumulator {
     pub(super) fn evaluate_compacted_args(
         &mut self,
         batch: &RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<CompactedAccumulatorArgs> {
         let (selection, argument_batch) = match &mut self.filter {
             None => (AggregateSelection::All, Some(Cow::Borrowed(batch))),
             Some(filter) => {
-                let selection = filter.evaluate(batch)?;
+                let selection = filter.evaluate(batch, ctx)?;
                 let argument_batch = filter.selected_batch(batch, &selection)?;
                 (selection, argument_batch)
             }
@@ -802,7 +816,7 @@ impl HashAggregateAccumulator {
             .iter_mut()
             .map(|argument| {
                 if let Some(argument_batch) = &argument_batch {
-                    argument.evaluate(argument_batch)
+                    argument.evaluate(argument_batch, ctx)
                 } else {
                     Ok(argument.null_array(0))
                 }
@@ -823,15 +837,16 @@ impl HashAggregateAccumulator {
     pub(super) fn evaluate_row_aligned_args(
         &mut self,
         batch: &RecordBatch,
+        ctx: &EvaluateCtx,
     ) -> Result<RowAlignedAccumulatorArgs> {
         let Some(filter) = &mut self.filter else {
             return Ok(RowAlignedAccumulatorArgs {
-                arguments: self.evaluate_arguments(batch)?,
+                arguments: self.evaluate_arguments(batch, ctx)?,
                 filter: None,
             });
         };
-        let (arguments, selection) = match filter.evaluate(batch)? {
-            AggregateSelection::All => (self.evaluate_arguments(batch)?, None),
+        let (arguments, selection) = match filter.evaluate(batch, ctx)? {
+            AggregateSelection::All => (self.evaluate_arguments(batch, ctx)?, None),
             AggregateSelection::Empty => {
                 // No argument is evaluated, but state conversion still needs
                 // the filter to reject every row: aggregates such as
@@ -847,7 +862,7 @@ impl HashAggregateAccumulator {
                     .arguments
                     .iter_mut()
                     .map(|argument| {
-                        argument.evaluate_selection(batch, &selection, &selected)
+                        argument.evaluate_selection(batch, &selection, &selected, ctx)
                     })
                     .collect::<Result<_>>()?;
                 (arguments, Some(selection))
@@ -934,10 +949,14 @@ impl HashAggregateAccumulator {
     }
 
     /// Evaluates every argument for every row of `batch`.
-    fn evaluate_arguments(&mut self, batch: &RecordBatch) -> Result<Vec<ArrayRef>> {
+    fn evaluate_arguments(
+        &mut self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<Vec<ArrayRef>> {
         self.arguments
             .iter_mut()
-            .map(|argument| argument.evaluate(batch))
+            .map(|argument| argument.evaluate(batch, ctx))
             .collect()
     }
 
@@ -1240,7 +1259,9 @@ mod tests {
         );
 
         let values = group_by_metrics.time_aggregate_arguments(|| {
-            argument_metrics.time(0, || accumulator.evaluate_row_aligned_args(&batch))
+            argument_metrics.time(0, || {
+                accumulator.evaluate_row_aligned_args(&batch, EvaluateCtx::empty())
+            })
         })?;
         let state =
             accumulator_metrics.time(0, AccumulatorPhase::ConvertToState, || {

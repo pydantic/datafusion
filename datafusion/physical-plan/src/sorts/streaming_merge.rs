@@ -20,6 +20,7 @@ use datafusion_execution::SpillFile;
 use datafusion_execution::memory_pool::{
     MemoryConsumer, MemoryPool, MemoryReservation, MergeMemoryPool, UnboundedMemoryPool,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::sort_expr::LexOrdering;
 use std::sync::Arc;
 
@@ -30,9 +31,10 @@ macro_rules! primitive_merge_helper {
 }
 
 macro_rules! merge_helper {
-    ($t:ty, $sort:ident, $streams:ident, $schema:ident, $tracking_metrics:ident, $batch_size:ident, $max_batch_bytes:ident, $fetch:ident, $reservation:ident, $enable_round_robin_tie_breaker:ident) => {{
+    ($t:ty, $sort:ident, $streams:ident, $schema:ident, $tracking_metrics:ident, $batch_size:ident, $max_batch_bytes:ident, $fetch:ident, $reservation:ident, $enable_round_robin_tie_breaker:ident, $evaluate_ctx:ident) => {{
         let streams =
-            FieldCursorStream::<$t>::new($sort, $streams, $reservation.new_empty());
+            FieldCursorStream::<$t>::new($sort, $streams, $reservation.new_empty())
+                .with_evaluate_ctx($evaluate_ctx);
         return Ok(SortPreservingMergeStream::new(
             Box::new(streams),
             $schema,
@@ -92,6 +94,7 @@ pub struct StreamingMergeBuilder<'a> {
     fan_in_headroom: Option<FanInHeadroom>,
     min_spill_batch_rows: Option<usize>,
     enable_round_robin_tie_breaker: bool,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl<'a> StreamingMergeBuilder<'a> {
@@ -211,6 +214,12 @@ impl<'a> StreamingMergeBuilder<'a> {
         self
     }
 
+    /// Sets the [`EvaluateCtx`] used to evaluate the sort expressions.
+    pub fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
+    }
+
     /// Bypass the mempool and avoid using the memory reservation.
     ///
     /// This is not marked as `pub` because it is not recommended to use this method
@@ -239,6 +248,7 @@ impl<'a> StreamingMergeBuilder<'a> {
             fetch,
             expressions,
             enable_round_robin_tie_breaker,
+            evaluate_ctx,
         } = self;
 
         // Early return if expressions are empty:
@@ -281,6 +291,7 @@ impl<'a> StreamingMergeBuilder<'a> {
             .with_fan_in_headroom(fan_in_headroom)
             .with_intermediate_merge_sizing(min_spill_batch_rows)
             .with_max_batch_bytes(max_batch_bytes)
+            .with_evaluate_ctx(evaluate_ctx)
             .create_spillable_merge_stream());
         }
 
@@ -301,12 +312,12 @@ impl<'a> StreamingMergeBuilder<'a> {
             let sort = expressions[0].clone();
             let data_type = sort.expr.data_type(schema.as_ref())?;
             downcast_primitive! {
-                data_type => (primitive_merge_helper, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker),
-                DataType::Utf8 => merge_helper!(StringArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker)
-                DataType::Utf8View => merge_helper!(StringViewArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker)
-                DataType::LargeUtf8 => merge_helper!(LargeStringArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker)
-                DataType::Binary => merge_helper!(BinaryArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker)
-                DataType::LargeBinary => merge_helper!(LargeBinaryArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker)
+                data_type => (primitive_merge_helper, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker, evaluate_ctx),
+                DataType::Utf8 => merge_helper!(StringArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker, evaluate_ctx)
+                DataType::Utf8View => merge_helper!(StringViewArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker, evaluate_ctx)
+                DataType::LargeUtf8 => merge_helper!(LargeStringArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker, evaluate_ctx)
+                DataType::Binary => merge_helper!(BinaryArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker, evaluate_ctx)
+                DataType::LargeBinary => merge_helper!(LargeBinaryArray, sort, streams, schema, metrics, batch_size, max_batch_bytes, fetch, reservation, enable_round_robin_tie_breaker, evaluate_ctx)
                 _ => {}
             }
         }
@@ -316,7 +327,8 @@ impl<'a> StreamingMergeBuilder<'a> {
             expressions,
             streams,
             reservation.new_empty(),
-        )?;
+        )?
+        .with_evaluate_ctx(evaluate_ctx);
         Ok(SortPreservingMergeStream::new(
             Box::new(streams),
             schema,

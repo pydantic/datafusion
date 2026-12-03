@@ -15,6 +15,7 @@ pub use datafusion_common::SplitPoint;
 use datafusion_common::tree_node::{Transformed, TreeNode};
 use datafusion_common::{Result, ScalarValue, plan_err, validate_range_split_points};
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::format_physical_expr_list;
 use datafusion_physical_expr_common::sort_expr::{LexOrdering, PhysicalSortExpr};
 #[cfg(feature = "proto")]
@@ -543,7 +544,11 @@ fn evaluate_with_range_value(
         return None;
     }
 
-    match rewritten.data.evaluate(create_dummy_batch().ok()?).ok()? {
+    match rewritten
+        .data
+        .evaluate_with_context(create_dummy_batch().ok()?, EvaluateCtx::empty())
+        .ok()?
+    {
         ColumnarValue::Scalar(value) => Some(value),
         ColumnarValue::Array(array) => ScalarValue::try_from_array(&array, 0).ok(),
     }

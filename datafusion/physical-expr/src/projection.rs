@@ -12,6 +12,7 @@ use crate::expressions::{BinaryExpr, CastExpr, Column, Literal, NegativeExpr};
 use crate::intervals::utils::{is_datatype_supported, is_operator_supported};
 use crate::scalar_function::ScalarFunctionExpr;
 use crate::utils::collect_columns;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
 use arrow::array::{RecordBatch, RecordBatchOptions};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
@@ -1138,7 +1139,37 @@ impl Projector {
             batch,
             self.expression_metrics.as_ref(),
         )?;
+        self.finish_batch(batch, arrays)
+    }
 
+    /// Like [`Self::project_batch`], but evaluates the expressions with `ctx`.
+    pub fn project_batch_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<RecordBatch> {
+        let num_rows = batch.num_rows();
+        let metrics = self.expression_metrics.as_ref();
+        let arrays = self
+            .projection
+            .exprs
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let _timer = metrics.and_then(|m| m.scoped_timer(idx));
+                p.expr
+                    .evaluate_with_context(batch, ctx)
+                    .and_then(|col| col.into_array_of_size(num_rows))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.finish_batch(batch, arrays)
+    }
+
+    fn finish_batch(
+        &self,
+        batch: &RecordBatch,
+        arrays: Vec<arrow::array::ArrayRef>,
+    ) -> Result<RecordBatch> {
         if arrays.is_empty() {
             let options =
                 RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));

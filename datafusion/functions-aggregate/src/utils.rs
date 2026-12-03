@@ -12,6 +12,7 @@ use datafusion_common::{
     internal_datafusion_err, internal_err, plan_err,
 };
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 
 /// Evaluates a physical expression to extract its scalar value.
@@ -21,7 +22,9 @@ use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 pub(crate) fn get_scalar_value(expr: &Arc<dyn PhysicalExpr>) -> Result<ScalarValue> {
     let empty_schema = Arc::new(Schema::empty());
     let batch = RecordBatch::new_empty(Arc::clone(&empty_schema));
-    if let ColumnarValue::Scalar(s) = expr.evaluate(&batch)? {
+    if let ColumnarValue::Scalar(s) =
+        expr.evaluate_with_context(&batch, EvaluateCtx::empty())?
+    {
         Ok(s)
     } else {
         internal_err!("Didn't expect ColumnarValue::Array")

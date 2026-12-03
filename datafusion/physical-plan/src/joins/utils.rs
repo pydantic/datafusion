@@ -73,7 +73,8 @@ use datafusion_physical_expr::{
     add_offset_to_physical_sort_exprs,
 };
 
-use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
+use crate::common::evaluate_expressions_to_arrays_with_context;
+use datafusion_physical_expr::EvaluateCtx;
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, ready};
 use parking_lot::Mutex;
@@ -1489,6 +1490,7 @@ pub(crate) fn apply_join_filter_to_indices(
     build_side: JoinSide,
     max_intermediate_size: Option<usize>,
     join_type: JoinType,
+    ctx: &EvaluateCtx,
 ) -> Result<(UInt64Array, UInt32Array)> {
     if build_indices.is_empty() && probe_indices.is_empty() {
         return Ok((build_indices, probe_indices));
@@ -1514,7 +1516,7 @@ pub(crate) fn apply_join_filter_to_indices(
             )?;
             let filter_result = filter
                 .expression()
-                .evaluate(&intermediate_batch)?
+                .evaluate_with_context(&intermediate_batch, ctx)?
                 .into_array(intermediate_batch.num_rows())?;
             filter_results.push(filter_result);
         }
@@ -1538,7 +1540,7 @@ pub(crate) fn apply_join_filter_to_indices(
 
         filter
             .expression()
-            .evaluate(&intermediate_batch)?
+            .evaluate_with_context(&intermediate_batch, ctx)?
             .into_array(intermediate_batch.num_rows())?
     };
 
@@ -2439,8 +2441,35 @@ pub fn update_hash(
     fifo_hashmap: bool,
     null_equality: NullEquality,
 ) -> Result<()> {
-    // evaluate the keys
-    let keys_values = evaluate_expressions_to_arrays(on, batch)?;
+    update_hash_with_context(
+        on,
+        batch,
+        hash_map,
+        offset,
+        random_state,
+        hashes_buffer,
+        deleted_offset,
+        fifo_hashmap,
+        null_equality,
+        EvaluateCtx::empty(),
+    )
+}
+
+/// Like [`update_hash`], but evaluates `on` with `ctx`.
+#[expect(clippy::too_many_arguments)]
+pub fn update_hash_with_context(
+    on: &[PhysicalExprRef],
+    batch: &RecordBatch,
+    hash_map: &mut dyn JoinHashMapType,
+    offset: usize,
+    random_state: &RandomState,
+    hashes_buffer: &mut [u64],
+    deleted_offset: usize,
+    fifo_hashmap: bool,
+    null_equality: NullEquality,
+    ctx: &EvaluateCtx,
+) -> Result<()> {
+    let keys_values = evaluate_expressions_to_arrays_with_context(on, batch, ctx)?;
     update_hash_from_values(
         &keys_values,
         hash_map,

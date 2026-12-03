@@ -47,6 +47,7 @@ use parquet::file::metadata::ParquetMetaData;
 use datafusion_common::{DataFusionError, Result, internal_err};
 use datafusion_execution::memory_pool::MemoryReservation;
 use datafusion_physical_expr::expressions::DynamicFilterTracking;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use datafusion_physical_plan::metrics::{BaselineMetrics, Count, Gauge};
 use datafusion_pruning::{PruningPredicate, PruningPredicateBuilder};
@@ -358,6 +359,7 @@ pub(crate) struct RowFilterContext {
     pub(crate) reorder_predicates: bool,
     pub(crate) file_metrics: ParquetFileMetrics,
     pub(crate) max_predicate_cache_size: Option<usize>,
+    pub(crate) evaluate_ctx: EvaluateCtx,
 }
 
 impl RowFilterContext {
@@ -371,6 +373,7 @@ impl RowFilterContext {
         reorder_predicates: bool,
         file_metrics: ParquetFileMetrics,
         max_predicate_cache_size: Option<usize>,
+        evaluate_ctx: EvaluateCtx,
     ) -> Option<Self> {
         match prebuild_row_filter_candidates(
             predicate,
@@ -382,6 +385,7 @@ impl RowFilterContext {
                 reorder_predicates,
                 file_metrics,
                 max_predicate_cache_size,
+                evaluate_ctx,
             }),
             Ok(None) => None,
             Err(e) => {
@@ -410,6 +414,7 @@ impl RowFilterContext {
             self.prebuilt.as_slice(),
             self.reorder_predicates,
             &self.file_metrics,
+            &self.evaluate_ctx,
         )
     }
 }

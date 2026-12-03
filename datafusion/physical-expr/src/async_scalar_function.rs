@@ -12,6 +12,7 @@ use datafusion_common::{internal_err, not_impl_err};
 use datafusion_expr::ScalarFunctionArgs;
 use datafusion_expr::async_udf::AsyncScalarUDF;
 use datafusion_expr_common::columnar_value::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use std::fmt::Display;
 use std::hash::{Hash, Hasher};
@@ -98,6 +99,18 @@ impl AsyncFuncExpr {
         batch: &RecordBatch,
         config_options: Arc<ConfigOptions>,
     ) -> Result<ColumnarValue> {
+        let ctx = EvaluateCtx::current().unwrap_or_default();
+        self.invoke_with_args_and_context(batch, config_options, &ctx)
+            .await
+    }
+
+    /// Like [`Self::invoke_with_args`], but evaluates the arguments with `ctx`.
+    pub async fn invoke_with_args_and_context(
+        &self,
+        batch: &RecordBatch,
+        config_options: Arc<ConfigOptions>,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let Some(scalar_function_expr) = self.func.downcast_ref::<ScalarFunctionExpr>()
         else {
             return internal_err!(
@@ -138,7 +151,7 @@ impl AsyncFuncExpr {
                 let args = scalar_function_expr
                     .args()
                     .iter()
-                    .map(|e| e.evaluate(&current_batch))
+                    .map(|e| e.evaluate_with_context(&current_batch, ctx))
                     .collect::<Result<Vec<_>>>()?;
                 result_batches.push(
                     async_udf
@@ -157,7 +170,7 @@ impl AsyncFuncExpr {
             let args = scalar_function_expr
                 .args()
                 .iter()
-                .map(|e| e.evaluate(batch))
+                .map(|e| e.evaluate_with_context(batch, ctx))
                 .collect::<Result<Vec<_>>>()?;
 
             result_batches.push(

@@ -59,8 +59,9 @@ use datafusion_common::{
 };
 use datafusion_physical_expr::PhysicalExprRef;
 
+use crate::common::evaluate_expressions_to_arrays_with_context;
 use datafusion_common::hash_utils::RandomState;
-use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
+use datafusion_physical_expr::EvaluateCtx;
 use futures::{Stream, StreamExt, ready};
 
 /// Represents build-side of hash join.
@@ -442,6 +443,7 @@ pub(super) struct HashJoinStream {
     /// Output buffer for coalescing small batches into larger ones with optional fetch limit.
     /// Uses `LimitedBatchCoalescer` to efficiently combine batches and absorb limit with 'fetch'
     output_buffer: LimitedBatchCoalescer,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl RecordBatchStream for HashJoinStream {
@@ -597,6 +599,7 @@ impl HashJoinStream {
         build_accumulator: Option<Arc<SharedBuildAccumulator>>,
         mode: PartitionMode,
         fetch: Option<usize>,
+        evaluate_ctx: EvaluateCtx,
     ) -> Self {
         // Create output buffer with coalescing and optional fetch limit.
         let output_buffer =
@@ -624,6 +627,7 @@ impl HashJoinStream {
             build_report: BuildReportHandle::new(partition, mode, build_accumulator),
             mode,
             output_buffer,
+            evaluate_ctx,
         }
     }
 
@@ -814,7 +818,11 @@ impl HashJoinStream {
             }
             Some(Ok(batch)) => {
                 // Precalculate hash values for fetched batch
-                let keys_values = evaluate_expressions_to_arrays(&self.on_right, &batch)?;
+                let keys_values = evaluate_expressions_to_arrays_with_context(
+                    &self.on_right,
+                    &batch,
+                    &self.evaluate_ctx,
+                )?;
 
                 let valid_keys = if let Map::HashMap(_) =
                     self.build_side.try_as_ready()?.left_data.map()
@@ -880,6 +888,7 @@ impl HashJoinStream {
             self.filter.as_ref(),
             &self.random_state,
             self.batch_size,
+            &self.evaluate_ctx,
         )?;
         if skip {
             timer.done();
@@ -966,6 +975,7 @@ impl HashJoinStream {
                 JoinSide::Left,
                 None,
                 self.join_type,
+                &self.evaluate_ctx,
             )?
         } else {
             (left_indices, right_indices)

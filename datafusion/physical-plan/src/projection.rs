@@ -39,9 +39,9 @@ use datafusion_common::tree_node::{
 use datafusion_common::{JoinSide, Result, internal_err, plan_err};
 use datafusion_execution::TaskContext;
 use datafusion_expr::ExpressionPlacement;
-use datafusion_physical_expr::EquivalenceProperties;
 use datafusion_physical_expr::equivalence::ProjectionMapping;
 use datafusion_physical_expr::projection::Projector;
+use datafusion_physical_expr::{EquivalenceProperties, EvaluateCtx};
 use datafusion_physical_expr_common::physical_expr::{
     PhysicalExprRef, fmt_sql, is_volatile,
 };
@@ -457,8 +457,10 @@ impl ExecutionPlan for ProjectionExec {
         );
 
         let projector = self.projector.with_metrics(&self.metrics, partition);
+        let evaluate_ctx = context.evaluate_ctx();
         Ok(Box::pin(ProjectionStream::new(
             projector,
+            evaluate_ctx,
             self.input.execute(partition, context)?,
             BaselineMetrics::new(&self.metrics, partition),
         )?))
@@ -734,11 +736,13 @@ impl ProjectionStream {
     /// Create a new projection stream
     fn new(
         projector: Projector,
+        evaluate_ctx: EvaluateCtx,
         input: SendableRecordBatchStream,
         baseline_metrics: BaselineMetrics,
     ) -> Result<Self> {
         Ok(Self {
             projector,
+            evaluate_ctx,
             input,
             baseline_metrics,
         })
@@ -747,13 +751,15 @@ impl ProjectionStream {
     fn batch_project(&self, batch: &RecordBatch) -> Result<RecordBatch> {
         // Records time on drop
         let _timer = self.baseline_metrics.elapsed_compute().timer();
-        self.projector.project_batch(batch)
+        self.projector
+            .project_batch_with_context(batch, &self.evaluate_ctx)
     }
 }
 
 /// Projection iterator
 struct ProjectionStream {
     projector: Projector,
+    evaluate_ctx: EvaluateCtx,
     input: SendableRecordBatchStream,
     baseline_metrics: BaselineMetrics,
 }

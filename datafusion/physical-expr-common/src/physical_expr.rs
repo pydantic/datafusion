@@ -8,6 +8,7 @@ use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use crate::evaluate_ctx::EvaluateCtx;
 use crate::utils::scatter;
 
 use arrow::array::{Array, ArrayRef, BooleanArray, new_empty_array};
@@ -29,6 +30,71 @@ use datafusion_expr_common::sort_properties::ExprProperties;
 use datafusion_expr_common::statistics::Distribution;
 
 use itertools::izip;
+
+/// Shared implementation of [`PhysicalExpr::evaluate_selection`]: filters
+/// `batch` by `selection`, calls `evaluate` on the filtered rows and scatters
+/// the result back to the original row positions.
+fn evaluate_selection_with<E: PhysicalExpr + ?Sized>(
+    expr: &E,
+    batch: &RecordBatch,
+    selection: &BooleanArray,
+    evaluate: impl FnOnce(&RecordBatch) -> Result<ColumnarValue>,
+) -> Result<ColumnarValue> {
+    let row_count = batch.num_rows();
+    if row_count != selection.len() {
+        return exec_err!(
+            "Selection array length does not match batch row count: {} != {row_count}",
+            selection.len()
+        );
+    }
+
+    // First, check if we can avoid filtering altogether.
+    if selection.null_count() == 0 && !selection.has_false() {
+        // All values from the `selection` filter are true and match the input batch.
+        // No need to perform any filtering.
+        return evaluate(batch);
+    }
+
+    // Next, prepare the result array for each 'true' row in the selection vector.
+    let filtered_result = if !selection.has_true() {
+        // Do not call `evaluate` when the selection is empty.
+        // `evaluate_selection` is used to conditionally evaluate expressions.
+        // When the expression in question is fallible, evaluating it with an empty
+        // record batch may trigger a runtime error (e.g. division by zero).
+        //
+        // Instead, create an empty array matching the expected return type.
+        let datatype = expr.data_type(batch.schema_ref().as_ref())?;
+        ColumnarValue::Array(new_empty_array(&datatype))
+    } else {
+        // If we reach this point, there's no other option than to filter the batch.
+        // This is a fairly costly operation since it requires creating partial copies
+        // (worst case of length `row_count - 1`) of all the arrays in the record batch.
+        // The resulting `filtered_batch` will contain one row per true in `selection`.
+        let filtered_batch = filter_record_batch(batch, selection)?;
+        evaluate(&filtered_batch)?
+    };
+
+    // Finally, scatter the filtered result array so that the indices match the input rows again.
+    match &filtered_result {
+        ColumnarValue::Array(a) => {
+            scatter(selection, a.as_ref()).map(ColumnarValue::Array)
+        }
+        ColumnarValue::Scalar(ScalarValue::Boolean(value)) => {
+            // When the scalar is true or false, skip the scatter process
+            if let Some(v) = value {
+                if *v {
+                    Ok(ColumnarValue::from(Arc::new(selection.clone()) as ArrayRef))
+                } else {
+                    Ok(filtered_result)
+                }
+            } else {
+                let array = BooleanArray::from(vec![None; row_count]);
+                scatter(selection, &array).map(ColumnarValue::Array)
+            }
+        }
+        ColumnarValue::Scalar(_) => Ok(filtered_result),
+    }
+}
 
 /// Shared [`PhysicalExpr`].
 pub type PhysicalExprRef = Arc<dyn PhysicalExpr>;
@@ -72,7 +138,45 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         Ok(self.return_field(input_schema)?.is_nullable())
     }
     /// Evaluate an expression against a RecordBatch
+    ///
+    /// Operators call [`Self::evaluate_with_context`] instead, so that
+    /// expressions can reach per-execution state. An expression that needs
+    /// that state can read the ambient context with
+    /// [`EvaluateCtx::current`] here, and returns an error if there is none.
     fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue>;
+
+    /// Evaluate an expression against a RecordBatch with a per-execution
+    /// [`EvaluateCtx`].
+    ///
+    /// # For implementers
+    ///
+    /// * A leaf expression that does not need the context does not override
+    ///   this method.
+    /// * A composite expression overrides this method and calls
+    ///   `evaluate_with_context` (or
+    ///   [`Self::evaluate_selection_with_context`]) on its children with the
+    ///   same `ctx`.
+    /// * An expression that needs the context overrides this method and
+    ///   reads its state from `ctx`.
+    ///
+    /// The default implementation installs `ctx` as the ambient context
+    /// (see [`EvaluateCtx::enter`]) and calls [`Self::evaluate`]. This keeps
+    /// composite expressions that do not override this method working on a
+    /// single thread, but explicit forwarding avoids the thread-local access
+    /// and also works across threads.
+    ///
+    /// # For callers
+    ///
+    /// Build `ctx` once per stream from the `TaskContext` with
+    /// `TaskContext::evaluate_ctx`. Use [`EvaluateCtx::empty`] only where no
+    /// execution exists, for example in constant folding.
+    fn evaluate_with_context(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        ctx.enter(|| self.evaluate(batch))
+    }
     /// The output field associated with this expression
     fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> {
         Ok(Arc::new(Field::new(
@@ -110,60 +214,25 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         batch: &RecordBatch,
         selection: &BooleanArray,
     ) -> Result<ColumnarValue> {
-        let row_count = batch.num_rows();
-        if row_count != selection.len() {
-            return exec_err!(
-                "Selection array length does not match batch row count: {} != {row_count}",
-                selection.len()
-            );
-        }
+        evaluate_selection_with(self, batch, selection, |b| self.evaluate(b))
+    }
 
-        // First, check if we can avoid filtering altogether.
-        if selection.null_count() == 0 && !selection.has_false() {
-            // All values from the `selection` filter are true and match the input batch.
-            // No need to perform any filtering.
-            return self.evaluate(batch);
-        }
-
-        // Next, prepare the result array for each 'true' row in the selection vector.
-        let filtered_result = if !selection.has_true() {
-            // Do not call `evaluate` when the selection is empty.
-            // `evaluate_selection` is used to conditionally evaluate expressions.
-            // When the expression in question is fallible, evaluating it with an empty
-            // record batch may trigger a runtime error (e.g. division by zero).
-            //
-            // Instead, create an empty array matching the expected return type.
-            let datatype = self.data_type(batch.schema_ref().as_ref())?;
-            ColumnarValue::Array(new_empty_array(&datatype))
-        } else {
-            // If we reach this point, there's no other option than to filter the batch.
-            // This is a fairly costly operation since it requires creating partial copies
-            // (worst case of length `row_count - 1`) of all the arrays in the record batch.
-            // The resulting `filtered_batch` will contain one row per true in `selection`.
-            let filtered_batch = filter_record_batch(batch, selection)?;
-            self.evaluate(&filtered_batch)?
-        };
-
-        // Finally, scatter the filtered result array so that the indices match the input rows again.
-        match &filtered_result {
-            ColumnarValue::Array(a) => {
-                scatter(selection, a.as_ref()).map(ColumnarValue::Array)
-            }
-            ColumnarValue::Scalar(ScalarValue::Boolean(value)) => {
-                // When the scalar is true or false, skip the scatter process
-                if let Some(v) = value {
-                    if *v {
-                        Ok(ColumnarValue::from(Arc::new(selection.clone()) as ArrayRef))
-                    } else {
-                        Ok(filtered_result)
-                    }
-                } else {
-                    let array = BooleanArray::from(vec![None; row_count]);
-                    scatter(selection, &array).map(ColumnarValue::Array)
-                }
-            }
-            ColumnarValue::Scalar(_) => Ok(filtered_result),
-        }
+    /// Context-aware variant of [`Self::evaluate_selection`]. See
+    /// [`Self::evaluate_with_context`] for the contract.
+    ///
+    /// The default implementation filters `batch`, calls
+    /// [`Self::evaluate_with_context`] and scatters the result. An expression
+    /// that overrides [`Self::evaluate_selection`] with a faster path
+    /// overrides this method too.
+    fn evaluate_selection_with_context(
+        &self,
+        batch: &RecordBatch,
+        selection: &BooleanArray,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
+        evaluate_selection_with(self, batch, selection, |b| {
+            self.evaluate_with_context(b, ctx)
+        })
     }
 
     /// Get a list of child PhysicalExpr that provide the input for this expr.
@@ -1117,6 +1186,126 @@ mod test {
         fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
             self.fmt_sql(f)
         }
+    }
+
+    /// Leaf that needs a ctx: it reads a value from the run state.
+    #[derive(Debug, PartialEq, Eq, Hash)]
+    struct NeedsCtx;
+
+    impl PhysicalExpr for NeedsCtx {
+        fn data_type(&self, _: &Schema) -> datafusion_common::Result<DataType> {
+            Ok(DataType::Int64)
+        }
+        fn nullable(&self, _: &Schema) -> datafusion_common::Result<bool> {
+            Ok(false)
+        }
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+        ) -> datafusion_common::Result<ColumnarValue> {
+            let ctx = crate::evaluate_ctx::EvaluateCtx::require_current(self)?;
+            self.evaluate_with_context(batch, &ctx)
+        }
+        fn evaluate_with_context(
+            &self,
+            _batch: &RecordBatch,
+            ctx: &crate::evaluate_ctx::EvaluateCtx,
+        ) -> datafusion_common::Result<ColumnarValue> {
+            let Some(state) = ctx.run_state() else {
+                return datafusion_common::internal_err!("NeedsCtx: empty ctx");
+            };
+            let v = state.get_or_insert_with(7, || 42_i64)?;
+            Ok(ColumnarValue::Scalar(
+                datafusion_common::ScalarValue::Int64(Some(*v)),
+            ))
+        }
+        fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
+            vec![]
+        }
+        fn with_new_children(
+            self: Arc<Self>,
+            _: Vec<Arc<dyn PhysicalExpr>>,
+        ) -> datafusion_common::Result<Arc<dyn PhysicalExpr>> {
+            Ok(self)
+        }
+        fn fmt_sql(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            f.write_str("NeedsCtx")
+        }
+    }
+
+    impl Display for NeedsCtx {
+        fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            self.fmt_sql(f)
+        }
+    }
+
+    /// Third-party composite that only implements `evaluate`.
+    #[derive(Debug, Hash)]
+    #[expect(clippy::derived_hash_with_manual_eq)]
+    struct LegacyWrapper(Arc<dyn PhysicalExpr>);
+
+    impl PartialEq for LegacyWrapper {
+        fn eq(&self, other: &Self) -> bool {
+            self.0.as_ref() == other.0.as_ref()
+        }
+    }
+
+    impl Eq for LegacyWrapper {}
+
+    impl PhysicalExpr for LegacyWrapper {
+        fn data_type(&self, _: &Schema) -> datafusion_common::Result<DataType> {
+            Ok(DataType::Int64)
+        }
+        fn nullable(&self, _: &Schema) -> datafusion_common::Result<bool> {
+            Ok(false)
+        }
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+        ) -> datafusion_common::Result<ColumnarValue> {
+            self.0.evaluate(batch)
+        }
+        fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
+            vec![&self.0]
+        }
+        fn with_new_children(
+            self: Arc<Self>,
+            _: Vec<Arc<dyn PhysicalExpr>>,
+        ) -> datafusion_common::Result<Arc<dyn PhysicalExpr>> {
+            Ok(self)
+        }
+        fn fmt_sql(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            f.write_str("LegacyWrapper")
+        }
+    }
+
+    impl Display for LegacyWrapper {
+        fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            self.fmt_sql(f)
+        }
+    }
+
+    #[test]
+    fn context_requiring_expr_through_legacy_composite() {
+        use crate::evaluate_ctx::{EvaluateCtx, RunState};
+        let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
+        let expr = LegacyWrapper(Arc::new(NeedsCtx));
+
+        // Plain evaluate has no ctx: the leaf fails loudly.
+        let err = expr.evaluate(&batch).unwrap_err().to_string();
+        assert!(err.contains("NeedsCtx needs an EvaluateCtx"), "{err}");
+
+        // The default evaluate_with_context of the composite installs the
+        // ambient ctx, so the leaf recovers it.
+        let ctx = EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
+        let ColumnarValue::Scalar(v) = expr.evaluate_with_context(&batch, &ctx).unwrap()
+        else {
+            panic!("expected a scalar")
+        };
+        assert_eq!(v, datafusion_common::ScalarValue::Int64(Some(42)));
+
+        // The ambient ctx does not leak out of the call.
+        assert!(expr.evaluate(&batch).is_err());
     }
 
     macro_rules! assert_arrays_eq {

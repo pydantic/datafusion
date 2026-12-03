@@ -61,6 +61,7 @@ use log::warn;
 use datafusion_execution::memory_pool::MemoryPool;
 #[cfg(feature = "parquet_encryption")]
 use datafusion_execution::parquet_encryption::EncryptionFactory;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr_common::sort_expr::{LexOrdering, PhysicalSortExpr};
 use itertools::Itertools;
 use object_store::ObjectStore;
@@ -319,6 +320,9 @@ pub struct ParquetSource {
     /// Pool charged for the row group a `reverse_rows` scan buffers. Set by
     /// [`FileSource::with_memory_pool`] when the scan is opened.
     memory_pool: Option<Arc<dyn MemoryPool>>,
+    /// Context for pushed-down row filter evaluation. Set by
+    /// [`FileSource::with_evaluate_ctx`] when the scan is opened.
+    evaluate_ctx: EvaluateCtx,
     /// Sort order driving `PreparedAccessPlan::reorder_by_statistics`
     /// in the opener.
     sort_order_for_reorder: Option<LexOrdering>,
@@ -350,6 +354,7 @@ impl ParquetSource {
             reverse_row_groups: false,
             reverse_rows: false,
             memory_pool: None,
+            evaluate_ctx: EvaluateCtx::default(),
             sort_order_for_reorder: None,
         }
     }
@@ -661,6 +666,7 @@ impl FileSource for ParquetSource {
             reverse_row_groups: self.reverse_row_groups,
             reverse_rows: self.reverse_rows,
             memory_pool: self.memory_pool.clone(),
+            evaluate_ctx: self.evaluate_ctx.clone(),
             sort_order_for_reorder: self.sort_order_for_reorder.clone(),
             virtual_state,
         }))
@@ -720,6 +726,15 @@ impl FileSource for ParquetSource {
         }
         let mut conf = self.clone();
         conf.memory_pool = Some(Arc::clone(memory_pool));
+        Some(Arc::new(conf))
+    }
+
+    fn with_evaluate_ctx(&self, ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
+        if self.predicate.is_none() || !self.pushdown_filters() {
+            return None;
+        }
+        let mut conf = self.clone();
+        conf.evaluate_ctx = ctx.clone();
         Some(Arc::new(conf))
     }
 
@@ -1166,6 +1181,7 @@ impl FileSource for ParquetSource {
             reverse_rows,
             // Runtime only: set when the scan is opened.
             memory_pool: _,
+            evaluate_ctx: _,
             sort_order_for_reorder,
         } = self;
 

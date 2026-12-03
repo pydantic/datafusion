@@ -64,11 +64,11 @@ use datafusion_common::{
 use datafusion_execution::memory_pool::{MemoryConsumer, MemoryPool, MemoryReservation};
 use datafusion_execution::{SpillFile, TaskContext};
 use datafusion_expr::JoinType;
-use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::equivalence::{
     ProjectionMapping, join_equivalence_properties,
 };
 use datafusion_physical_expr::expressions::DynamicFilterPhysicalExpr;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExpr};
 
 use datafusion_physical_expr::projection::{ProjectionRef, combine_projections};
 use futures::future::{BoxFuture, Shared};
@@ -764,17 +764,20 @@ impl ExecutionPlan for NestedLoopJoinExec {
             SpillState::Disabled
         };
 
-        Ok(Box::pin(NestedLoopJoinStream::new(
-            self.schema(),
-            self.filter.clone(),
-            self.join_type,
-            probe_side_data,
-            build_side_data,
-            column_indices_after_projection,
-            metrics,
-            batch_size,
-            spill_state,
-        )))
+        Ok(Box::pin(
+            NestedLoopJoinStream::new(
+                self.schema(),
+                self.filter.clone(),
+                self.join_type,
+                probe_side_data,
+                build_side_data,
+                column_indices_after_projection,
+                metrics,
+                batch_size,
+                spill_state,
+            )
+            .with_evaluate_ctx(context.evaluate_ctx()),
+        ))
     }
 
     fn metrics(&self) -> Option<MetricsSet> {
@@ -1981,6 +1984,7 @@ impl RightExistenceProbe {
         left: &LogicalBatch,
         start: usize,
         batch_size: usize,
+        ctx: &EvaluateCtx,
     ) -> Result<usize> {
         let candidate_rows = self.candidates.num_rows();
         let rows_per_range = batch_size / candidate_rows;
@@ -1997,6 +2001,7 @@ impl RightExistenceProbe {
                 left.row(start)?,
                 &self.candidates,
                 filter,
+                ctx,
             )?,
             Some(filter) => {
                 let left_indices = left.row_indices(
@@ -2012,6 +2017,7 @@ impl RightExistenceProbe {
                     &left_indices,
                     &right_indices,
                     filter,
+                    ctx,
                 )?
             }
             None => {
@@ -2201,6 +2207,7 @@ pub(crate) struct NestedLoopJoinStream {
     /// probing (which would otherwise let a partition emit spurious NULL-padded
     /// unmatched-left rows early).
     is_unmatched_left_emitter: bool,
+    evaluate_ctx: EvaluateCtx,
 }
 
 pub(crate) struct NestedLoopJoinMetrics {
@@ -2543,7 +2550,13 @@ impl NestedLoopJoinStream {
             should_track_unmatched_right: need_produce_right_in_final(join_type),
             spill_state,
             is_unmatched_left_emitter: false,
+            evaluate_ctx: EvaluateCtx::default(),
         }
+    }
+
+    pub(crate) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Left semi/anti/mark joins only need to know whether each left row matched.
@@ -3336,8 +3349,12 @@ impl NestedLoopJoinStream {
                 // EmitRightUnmatched merges these original-row matches across chunks.
                 return Ok(false);
             }
-            self.left_probe_idx +=
-                probe.probe(left_data.batch(), self.left_probe_idx, self.batch_size)?;
+            self.left_probe_idx += probe.probe(
+                left_data.batch(),
+                self.left_probe_idx,
+                self.batch_size,
+                &self.evaluate_ctx,
+            )?;
             return Ok(true);
         }
         let right_batch = self
@@ -3476,6 +3493,7 @@ impl NestedLoopJoinStream {
                 &left_indices,
                 &right_indices,
                 filter,
+                &self.evaluate_ctx,
             )?
         } else {
             // No filter: all pairs match
@@ -3609,7 +3627,12 @@ impl NestedLoopJoinStream {
 
         let left_row = left_data.batch().row(l_index)?;
         let cur_right_bitmap = if let Some(filter) = &self.join_filter {
-            apply_filter_to_row_join_batch(left_row, right_batch, filter)?
+            apply_filter_to_row_join_batch(
+                left_row,
+                right_batch,
+                filter,
+                &self.evaluate_ctx,
+            )?
         } else {
             BooleanArray::new(BooleanBuffer::new_set(right_row_count), None)
         };
@@ -3861,6 +3884,7 @@ fn apply_filter_to_indices(
     left_indices: &RowIndices,
     right_indices: &UInt32Array,
     filter: &JoinFilter,
+    ctx: &EvaluateCtx,
 ) -> Result<BooleanArray> {
     let columns = filter
         .column_indices()
@@ -3885,7 +3909,7 @@ fn apply_filter_to_indices(
     )?;
     let result = filter
         .expression()
-        .evaluate(&intermediate)?
+        .evaluate_with_context(&intermediate, ctx)?
         .into_array(intermediate.num_rows())?;
     Ok(boolean_mask_from_filter(as_boolean_array(&result)?))
 }
@@ -3897,6 +3921,7 @@ fn apply_filter_to_row_join_batch(
     left_row: BatchRow<'_>,
     right_batch: &RecordBatch,
     filter: &JoinFilter,
+    ctx: &EvaluateCtx,
 ) -> Result<BooleanArray> {
     debug_assert!(right_batch.num_rows() != 0);
 
@@ -3921,7 +3946,7 @@ fn apply_filter_to_row_join_batch(
 
     let filter_result = filter
         .expression()
-        .evaluate(&intermediate_batch)?
+        .evaluate_with_context(&intermediate_batch, ctx)?
         .into_array(intermediate_batch.num_rows())?;
     let filter_arr = as_boolean_array(&filter_result)?;
 

@@ -168,7 +168,8 @@ impl ClusteredSingleAggregateStream {
             partition,
             Arc::clone(&schema),
             Arc::clone(&state_schema),
-        )?;
+        )?
+        .with_evaluate_ctx(context.evaluate_ctx());
 
         let can_spill =
             matches!(agg.group_clustering_mode, GroupClusteringMode::Partial(_))

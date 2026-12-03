@@ -14,6 +14,20 @@ use datafusion_common::{DFSchema, HashMap, ScalarValue, SplitPoint};
 use datafusion_common::{Result, plan_err};
 use datafusion_expr::execution_props::ExecutionProps;
 use datafusion_expr::physical_planning_context::PhysicalPlanningContext;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
+
+/// Runs `f` with the ambient [`EvaluateCtx`], or with [`EvaluateCtx::empty`]
+/// if there is none.
+///
+/// A built-in composite calls this from its plain `evaluate`. Passing
+/// [`EvaluateCtx::empty`] instead would hide an ambient context from a child
+/// that overrides `evaluate_with_context`.
+pub(crate) fn with_ambient_ctx<R>(f: impl FnOnce(&EvaluateCtx) -> R) -> R {
+    match EvaluateCtx::current() {
+        Some(ctx) => f(&ctx),
+        None => f(EvaluateCtx::empty()),
+    }
+}
 use datafusion_expr::{Expr, Partitioning as LogicalPartitioning, SortExpr};
 use datafusion_expr_common::casts::try_cast_literal_to_type;
 

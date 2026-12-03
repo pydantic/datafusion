@@ -30,7 +30,7 @@ use crate::joins::utils::{
     BatchSplitter, BatchTransformer, ColumnIndex, JoinFilter, JoinHashMapType, JoinOn,
     JoinOnRef, NoopBatchTransformer, StatefulStreamResult, apply_join_filter_to_indices,
     build_batch_from_indices, build_join_schema, check_join_is_valid, equal_rows_arr,
-    matchable_join_keys, symmetric_join_output_partitioning, update_hash,
+    matchable_join_keys, symmetric_join_output_partitioning, update_hash_with_context,
 };
 use crate::projection::{
     JoinData, ProjectionExec, try_pushdown_through_join_with_column_indices,
@@ -68,8 +68,9 @@ use datafusion_physical_expr::intervals::cp_solver::ExprIntervalGraph;
 use datafusion_physical_expr_common::physical_expr::{PhysicalExprRef, fmt_sql};
 use datafusion_physical_expr_common::sort_expr::{LexOrdering, OrderingRequirements};
 
+use crate::common::evaluate_expressions_to_arrays_with_context;
 use datafusion_common::hash_utils::RandomState;
-use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
+use datafusion_physical_expr::EvaluateCtx;
 use futures::{Stream, StreamExt, ready};
 
 const HASHMAP_SHRINK_SCALE_FACTOR: usize = 4;
@@ -591,6 +592,7 @@ impl ExecutionPlan for SymmetricHashJoinExec {
                 state: SHJStreamState::PullRight,
                 reservation,
                 batch_transformer: BatchSplitter::new(batch_size),
+                evaluate_ctx: context.evaluate_ctx(),
             }))
         } else {
             Ok(Box::pin(SymmetricHashJoinStream {
@@ -611,6 +613,7 @@ impl ExecutionPlan for SymmetricHashJoinExec {
                 state: SHJStreamState::PullRight,
                 reservation,
                 batch_transformer: NoopBatchTransformer::new(),
+                evaluate_ctx: context.evaluate_ctx(),
             }))
         }
     }
@@ -987,6 +990,7 @@ struct SymmetricHashJoinStream<T> {
     state: SHJStreamState,
     /// Transforms the output batch before returning.
     batch_transformer: T,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl<T: BatchTransformer + Unpin + Send> RecordBatchStream
@@ -1029,13 +1033,14 @@ impl<T: BatchTransformer + Unpin + Send> Stream for SymmetricHashJoinStream<T> {
 fn determine_prune_length(
     buffer: &RecordBatch,
     build_side_filter_expr: &SortedFilterExpr,
+    ctx: &EvaluateCtx,
 ) -> Result<usize> {
     let origin_sorted_expr = build_side_filter_expr.origin_sorted_expr();
     let interval = build_side_filter_expr.interval();
     // Evaluate the build side filter expression and convert it into an array
     let batch_arr = origin_sorted_expr
         .expr
-        .evaluate(buffer)?
+        .evaluate_with_context(buffer, ctx)?
         .into_array(buffer.num_rows())?;
 
     // Get the lower or upper interval based on the sort direction
@@ -1273,6 +1278,7 @@ pub(crate) fn join_with_probe_batch(
     column_indices: &[ColumnIndex],
     random_state: &RandomState,
     null_equality: NullEquality,
+    ctx: &EvaluateCtx,
 ) -> Result<Option<RecordBatch>> {
     if build_hash_joiner.input_buffer.num_rows() == 0 || probe_batch.num_rows() == 0 {
         return Ok(None);
@@ -1287,6 +1293,7 @@ pub(crate) fn join_with_probe_batch(
         null_equality,
         &mut build_hash_joiner.hashes_buffer,
         Some(build_hash_joiner.deleted_offset),
+        ctx,
     )?;
 
     let (build_indices, probe_indices) = if let Some(filter) = filter {
@@ -1299,6 +1306,7 @@ pub(crate) fn join_with_probe_batch(
             build_hash_joiner.build_side,
             None,
             join_type,
+            ctx,
         )?
     } else {
         (build_indices, probe_indices)
@@ -1374,9 +1382,12 @@ fn lookup_join_hashmap(
     null_equality: NullEquality,
     hashes_buffer: &mut Vec<u64>,
     deleted_offset: Option<usize>,
+    ctx: &EvaluateCtx,
 ) -> Result<(UInt64Array, UInt32Array)> {
-    let keys_values = evaluate_expressions_to_arrays(probe_on, probe_batch)?;
-    let build_join_values = evaluate_expressions_to_arrays(build_on, build_batch)?;
+    let keys_values =
+        evaluate_expressions_to_arrays_with_context(probe_on, probe_batch, ctx)?;
+    let build_join_values =
+        evaluate_expressions_to_arrays_with_context(build_on, build_batch, ctx)?;
 
     hashes_buffer.clear();
     hashes_buffer.resize(probe_batch.num_rows(), 0);
@@ -1519,6 +1530,7 @@ impl OneSideHashJoiner {
         batch: &RecordBatch,
         random_state: &RandomState,
         null_equality: NullEquality,
+        ctx: &EvaluateCtx,
     ) -> Result<()> {
         // Merge the incoming batch with the existing input buffer:
         self.input_buffer = concat_batches(&batch.schema(), [&self.input_buffer, batch])?;
@@ -1526,7 +1538,7 @@ impl OneSideHashJoiner {
         self.hashes_buffer.resize(batch.num_rows(), 0);
         // Get allocation_info before adding the item
         // Update the hashmap with the join key values and hashes of the incoming batch:
-        update_hash(
+        update_hash_with_context(
             &self.on,
             batch,
             &mut self.hashmap,
@@ -1536,6 +1548,7 @@ impl OneSideHashJoiner {
             self.deleted_offset,
             false,
             null_equality,
+            ctx,
         )?;
         Ok(())
     }
@@ -1556,6 +1569,7 @@ impl OneSideHashJoiner {
         build_side_sorted_filter_expr: &mut SortedFilterExpr,
         probe_side_sorted_filter_expr: &mut SortedFilterExpr,
         graph: &mut ExprIntervalGraph,
+        ctx: &EvaluateCtx,
     ) -> Result<usize> {
         // Return early if the input buffer is empty:
         if self.input_buffer.num_rows() == 0 {
@@ -1581,7 +1595,7 @@ impl OneSideHashJoiner {
         // Update the build side interval and determine the pruning length:
         build_side_sorted_filter_expr.set_interval(calculated_build_side_interval);
 
-        determine_prune_length(&self.input_buffer, build_side_sorted_filter_expr)
+        determine_prune_length(&self.input_buffer, build_side_sorted_filter_expr, ctx)
     }
 
     pub(crate) fn prune_internal_state(&mut self, prune_length: usize) -> Result<()> {
@@ -2034,6 +2048,7 @@ impl<T: BatchTransformer> SymmetricHashJoinStream<T> {
             probe_batch,
             &self.random_state,
             self.null_equality,
+            &self.evaluate_ctx,
         )?;
         // Join the two sides:
         let equal_result = join_with_probe_batch(
@@ -2046,6 +2061,7 @@ impl<T: BatchTransformer> SymmetricHashJoinStream<T> {
             &self.column_indices,
             &self.random_state,
             self.null_equality,
+            &self.evaluate_ctx,
         )?;
         // Increment the offset for the probe hash joiner:
         probe_hash_joiner.offset += probe_batch.num_rows();
@@ -2065,12 +2081,14 @@ impl<T: BatchTransformer> SymmetricHashJoinStream<T> {
                 build_side_sorted_filter_expr,
                 probe_batch,
                 probe_side_sorted_filter_expr,
+                &self.evaluate_ctx,
             )?;
             let prune_length = build_hash_joiner
                 .calculate_prune_length_with_probe_batch(
                     build_side_sorted_filter_expr,
                     probe_side_sorted_filter_expr,
                     graph,
+                    &self.evaluate_ctx,
                 )?;
             let result = build_side_determined_results(
                 build_hash_joiner,
@@ -2199,6 +2217,7 @@ mod tests {
             ),
             state: SHJStreamState::PullRight,
             batch_transformer,
+            evaluate_ctx: EvaluateCtx::default(),
         }
     }
 

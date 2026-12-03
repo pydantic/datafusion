@@ -89,7 +89,7 @@ use datafusion_common::{NullEquality, Result, internal_err};
 use datafusion_execution::{RecordBatchStream, SendableRecordBatchStream};
 use datafusion_expr::{JoinType, Operator};
 use datafusion_functions_aggregate_common::min_max::{max_batch, min_batch};
-use datafusion_physical_expr::PhysicalExprRef;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExprRef};
 use futures::{Stream, StreamExt};
 
 use super::utils::{non_null_range, unmatched_buffered_batch};
@@ -134,6 +134,7 @@ pub(super) struct ExistencePWMJStream {
     output_batches: Box<BatchCoalescer>,
     /// Whether the final pass has already pushed its result into `output_batches`
     emitted: bool,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl ExistencePWMJStream {
@@ -164,7 +165,13 @@ impl ExistencePWMJStream {
             sort_option,
             join_metrics,
             emitted: false,
+            evaluate_ctx: EvaluateCtx::default(),
         }
+    }
+
+    pub(super) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     fn poll_next_impl(
@@ -233,7 +240,7 @@ impl ExistencePWMJStream {
             Some(Ok(batch)) => {
                 let stream_values: ArrayRef = self
                     .on_streamed
-                    .evaluate(&batch)?
+                    .evaluate_with_context(&batch, &self.evaluate_ctx)?
                     .into_array(batch.num_rows())?;
 
                 self.join_metrics.input_batches.add(1);

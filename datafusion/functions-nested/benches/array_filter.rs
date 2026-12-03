@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::{hint::black_box, sync::Arc};
 
 use arrow::array::{
@@ -187,7 +188,7 @@ fn bench_case(c: &mut Criterion, name: &str, case: &Case) {
     )
     .unwrap();
     let output = expression
-        .evaluate(&batch)
+        .evaluate_with_context(&batch, EvaluateCtx::empty())
         .unwrap()
         .into_array(batch.num_rows())
         .unwrap();
@@ -197,7 +198,13 @@ fn bench_case(c: &mut Criterion, name: &str, case: &Case) {
     let mut group = c.benchmark_group("array_filter");
     group.sampling_mode(SamplingMode::Flat);
     group.bench_function(name, |b| {
-        b.iter(|| black_box(expression.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expression
+                    .evaluate_with_context(black_box(&batch), EvaluateCtx::empty())
+                    .unwrap(),
+            )
+        })
     });
     group.finish();
 }

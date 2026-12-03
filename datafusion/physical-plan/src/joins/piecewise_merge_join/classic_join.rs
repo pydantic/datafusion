@@ -20,7 +20,7 @@ use datafusion_common::float_semantics;
 use datafusion_common::{Result, ScalarValue, internal_err};
 use datafusion_execution::{RecordBatchStream, SendableRecordBatchStream};
 use datafusion_expr::{ColumnarValue, JoinType, Operator};
-use datafusion_physical_expr::PhysicalExprRef;
+use datafusion_physical_expr::{EvaluateCtx, PhysicalExprRef};
 use datafusion_physical_expr_common::datum::apply_cmp;
 use futures::{Stream, StreamExt};
 use std::collections::VecDeque;
@@ -112,6 +112,7 @@ pub(super) struct ClassicPWMJStream {
     // `None` when no buffered key is non-null and nothing can match. Set once the buffered
     // side is ready.
     buffered_extreme: Option<ColumnarValue>,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl RecordBatchStream for ClassicPWMJStream {
@@ -159,7 +160,13 @@ impl ClassicPWMJStream {
             join_metrics,
             batch_process_state: BatchProcessState::new(schema, batch_size),
             buffered_extreme: None,
+            evaluate_ctx: EvaluateCtx::default(),
         }
+    }
+
+    pub(super) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     fn poll_next_impl(
@@ -244,7 +251,7 @@ impl ClassicPWMJStream {
                 // Evaluate the streamed physical expression on the stream batch
                 let stream_values: ArrayRef = self
                     .on_streamed
-                    .evaluate(&batch)?
+                    .evaluate_with_context(&batch, &self.evaluate_ctx)?
                     .into_array(batch.num_rows())?;
 
                 self.join_metrics.input_batches.add(1);

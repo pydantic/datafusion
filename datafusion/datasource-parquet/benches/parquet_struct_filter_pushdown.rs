@@ -30,6 +30,7 @@
 //! 3. `SELECT id FROM t WHERE get_field(s, 'id') = 42`
 //!     - narrow projection; pushdown should avoid reading s.large_string
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -236,7 +237,9 @@ fn count_matches(
     expr: &Arc<dyn datafusion_physical_expr::PhysicalExpr>,
     batch: &RecordBatch,
 ) -> datafusion_common::Result<usize> {
-    let values = expr.evaluate(batch)?.into_array(batch.num_rows())?;
+    let values = expr
+        .evaluate_with_context(batch, EvaluateCtx::empty())?
+        .into_array(batch.num_rows())?;
     let bools = values
         .as_any()
         .downcast_ref::<BooleanArray>()

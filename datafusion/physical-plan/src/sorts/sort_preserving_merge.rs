@@ -378,6 +378,7 @@ impl ExecutionPlan for SortPreservingMergeExec {
                     .with_fetch(self.fetch)
                     .with_reservation(reservation)
                     .with_round_robin_tie_breaker(self.enable_round_robin_repartition)
+                    .with_evaluate_ctx(context.evaluate_ctx())
                     .build()?;
 
                 debug!(

@@ -30,6 +30,7 @@ use crate::{
     SendableRecordBatchStream, Statistics, WindowExpr, validate_child_count,
 };
 
+use crate::common::evaluate_to_sort_column_with_context;
 use arrow::compute::take_record_batch;
 use arrow::{
     array::{Array, ArrayRef, RecordBatchOptions, UInt32Array, UInt32Builder},
@@ -50,6 +51,7 @@ use datafusion_common::{
 use datafusion_execution::TaskContext;
 use datafusion_expr::ColumnarValue;
 use datafusion_expr::window_state::PartitionBatchState;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::window::{
     PartitionBatches, PartitionKey, PartitionWindowAggStates, WindowEvalContext,
     WindowState,
@@ -517,6 +519,7 @@ impl ExecutionPlan for BoundedWindowAggExec {
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         let batch_size = context.session_config().batch_size();
+        let evaluate_ctx = context.evaluate_ctx();
         let input = self.input.execute(partition, context)?;
         let search_mode = self.get_search_algo(batch_size)?;
         let baseline_metrics = BaselineMetrics::new(&self.metrics, partition);
@@ -528,6 +531,7 @@ impl ExecutionPlan for BoundedWindowAggExec {
             search_mode,
             partition,
             self.state_observer.clone(),
+            evaluate_ctx,
         )?);
         // Rows that become final together are emitted as one batch, so split
         // them to respect `batch_size`.
@@ -670,6 +674,7 @@ trait PartitionSearcher: Send {
         window_agg_states: &[PartitionWindowAggStates],
         partition_buffers: &mut PartitionBatches,
         window_expr: &[Arc<dyn WindowExpr>],
+        ctx: &EvaluateCtx,
     ) -> Result<Option<Vec<ArrayRef>>>;
 
     /// Determine whether `[InputOrderMode]` is `[InputOrderMode::Linear]` or not.
@@ -682,6 +687,7 @@ trait PartitionSearcher: Send {
         &mut self,
         record_batch: &RecordBatch,
         window_expr: &[Arc<dyn WindowExpr>],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<(PartitionKey, RecordBatch)>>;
 
     /// Prunes the state.
@@ -698,12 +704,13 @@ trait PartitionSearcher: Send {
         record_batch: RecordBatch,
         window_expr: &[Arc<dyn WindowExpr>],
         partition_buffers: &mut PartitionBatches,
+        ctx: &EvaluateCtx,
     ) -> Result<()> {
         if record_batch.num_rows() == 0 {
             return Ok(());
         }
         let partition_batches =
-            self.evaluate_partition_batches(&record_batch, window_expr)?;
+            self.evaluate_partition_batches(&record_batch, window_expr, ctx)?;
         for (partition_row, partition_batch) in partition_batches {
             if let Some(partition_batch_state) = partition_buffers.get_mut(&partition_row)
             {
@@ -809,11 +816,13 @@ impl PartitionSearcher for LinearSearch {
         window_agg_states: &[PartitionWindowAggStates],
         partition_buffers: &mut PartitionBatches,
         window_expr: &[Arc<dyn WindowExpr>],
+        ctx: &EvaluateCtx,
     ) -> Result<Option<Vec<ArrayRef>>> {
         let partition_output_indices = self.calc_partition_output_indices(
             input_buffer,
             window_agg_states,
             window_expr,
+            ctx,
         )?;
 
         let n_window_col = window_agg_states.len();
@@ -860,9 +869,10 @@ impl PartitionSearcher for LinearSearch {
         &mut self,
         record_batch: &RecordBatch,
         window_expr: &[Arc<dyn WindowExpr>],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<(PartitionKey, RecordBatch)>> {
         let partition_bys =
-            evaluate_partition_by_column_values(record_batch, window_expr)?;
+            evaluate_partition_by_column_values(record_batch, window_expr, ctx)?;
         // NOTE: In Linear or PartiallySorted modes, we are sure that
         //       `partition_bys` are not empty.
         let (mut keys, permutation, bounds) =
@@ -1010,9 +1020,10 @@ impl LinearSearch {
         input_buffer: &RecordBatch,
         window_agg_states: &[PartitionWindowAggStates],
         window_expr: &[Arc<dyn WindowExpr>],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<(PartitionKey, Vec<u32>)>> {
         let partition_by_columns =
-            evaluate_partition_by_column_values(input_buffer, window_expr)?;
+            evaluate_partition_by_column_values(input_buffer, window_expr, ctx)?;
         // Reset the row_map state:
         self.row_map_out.clear();
         let mut partition_indices: Vec<(PartitionKey, Vec<u32>)> = vec![];
@@ -1093,6 +1104,7 @@ impl PartitionSearcher for SortedSearch {
         window_agg_states: &[PartitionWindowAggStates],
         partition_buffers: &mut PartitionBatches,
         _window_expr: &[Arc<dyn WindowExpr>],
+        _ctx: &EvaluateCtx,
     ) -> Result<Option<Vec<ArrayRef>>> {
         let complete_out = std::mem::take(&mut self.complete_out);
         debug_assert!(
@@ -1124,13 +1136,14 @@ impl PartitionSearcher for SortedSearch {
         &mut self,
         record_batch: &RecordBatch,
         window_expr: &[Arc<dyn WindowExpr>],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<(PartitionKey, RecordBatch)>> {
         let num_rows = record_batch.num_rows();
         // Calculate result of partition by column expressions
         let partition_columns = self
             .partition_by_sort_keys
             .iter()
-            .map(|elem| elem.evaluate_to_sort_column(record_batch))
+            .map(|elem| evaluate_to_sort_column_with_context(elem, record_batch, ctx))
             .collect::<Result<Vec<_>>>()?;
         // Reorder `partition_columns` such that its ordering matches input ordering.
         let partition_columns_ordered =
@@ -1156,6 +1169,7 @@ impl PartitionSearcher for SortedSearch {
                 record_batch,
                 &partition_points[complete.clone()],
                 self.batch_size,
+                ctx,
             )?;
             partition_points.drain(complete);
         }
@@ -1238,16 +1252,19 @@ impl SortedSearch {
 fn evaluate_partition_by_column_values(
     record_batch: &RecordBatch,
     window_expr: &[Arc<dyn WindowExpr>],
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     window_expr[0]
         .partition_by()
         .iter()
-        .map(|item| match item.evaluate(record_batch)? {
-            ColumnarValue::Array(array) => Ok(array),
-            ColumnarValue::Scalar(scalar) => {
-                scalar.to_array_of_size(record_batch.num_rows())
-            }
-        })
+        .map(
+            |item| match item.evaluate_with_context(record_batch, ctx)? {
+                ColumnarValue::Array(array) => Ok(array),
+                ColumnarValue::Scalar(scalar) => {
+                    scalar.to_array_of_size(record_batch.num_rows())
+                }
+            },
+        )
         .collect()
 }
 
@@ -1297,6 +1314,7 @@ pub struct BoundedWindowAggStream {
     /// finalized per-window-expression state for every partition key that is
     /// about to be dropped.
     state_observer: Option<Arc<dyn WindowStateObserver>>,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl BoundedWindowAggStream {
@@ -1367,6 +1385,7 @@ impl Stream for BoundedWindowAggStream {
 
 impl BoundedWindowAggStream {
     /// Create a new BoundedWindowAggStream
+    #[expect(clippy::too_many_arguments)]
     fn new(
         schema: SchemaRef,
         window_expr: Vec<Arc<dyn WindowExpr>>,
@@ -1375,6 +1394,7 @@ impl BoundedWindowAggStream {
         search_mode: Box<dyn PartitionSearcher>,
         partition_idx: usize,
         state_observer: Option<Arc<dyn WindowStateObserver>>,
+        evaluate_ctx: EvaluateCtx,
     ) -> Result<Self> {
         let state = window_expr.iter().map(|_| IndexMap::default()).collect();
         let empty_batch = RecordBatch::new_empty(Arc::clone(&schema));
@@ -1391,6 +1411,7 @@ impl BoundedWindowAggStream {
             most_recent_row: None,
             partition_idx,
             state_observer,
+            evaluate_ctx,
         })
     }
 
@@ -1401,11 +1422,13 @@ impl BoundedWindowAggStream {
         for (cur_window_expr, state) in
             self.window_expr.iter().zip(&mut self.window_agg_states)
         {
-            cur_window_expr.evaluate_stateful(
-                &self.partition_buffers,
-                state,
-                &eval_ctx,
-            )?;
+            self.evaluate_ctx.enter(|| {
+                cur_window_expr.evaluate_stateful(
+                    &self.partition_buffers,
+                    state,
+                    &eval_ctx,
+                )
+            })?;
         }
 
         // Fire before `calculate_out_columns`: on causal frames every row
@@ -1422,6 +1445,7 @@ impl BoundedWindowAggStream {
             &self.window_agg_states,
             &mut self.partition_buffers,
             &self.window_expr,
+            &self.evaluate_ctx,
         )?;
         if let Some(window_expr_out) = window_expr_out {
             let n_out = window_expr_out[0].len();
@@ -1465,6 +1489,7 @@ impl BoundedWindowAggStream {
                     batch,
                     &self.window_expr,
                     &mut self.partition_buffers,
+                    &self.evaluate_ctx,
                 )?;
                 if let Some(batch) = self.compute_aggregates()? {
                     return Poll::Ready(Some(Ok(batch)));
@@ -3263,8 +3288,11 @@ mod tests {
                 Arc::new(Int64Array::from(vec![10, 20, 11, 30, 21, 12])),
             ],
         )?;
-        let result =
-            searcher.evaluate_partition_batches(&batch, &[Arc::clone(&window_expr)])?;
+        let result = searcher.evaluate_partition_batches(
+            &batch,
+            &[Arc::clone(&window_expr)],
+            datafusion_physical_expr::EvaluateCtx::empty(),
+        )?;
         assert_eq!(result.len(), 3);
         let expected = [
             (
@@ -3296,7 +3324,11 @@ mod tests {
                 Arc::new(Int64Array::from(vec![70, 71])),
             ],
         )?;
-        let result = searcher.evaluate_partition_batches(&single, &[window_expr])?;
+        let result = searcher.evaluate_partition_batches(
+            &single,
+            &[window_expr],
+            datafusion_physical_expr::EvaluateCtx::empty(),
+        )?;
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0, vec![ScalarValue::Int32(Some(7))]);
         assert_eq!(result[0].1, single);

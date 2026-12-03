@@ -9,6 +9,7 @@ use std::sync::Arc;
 #[cfg(feature = "proto")]
 use super::proto::{decode_physical_window_expr, encode_physical_window_expr};
 use super::utils::{compute_window_aggregates, create_schema};
+use crate::common::evaluate_to_sort_column_with_context;
 use crate::execution_plan::{CardinalityEffect, EmissionType};
 use crate::metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet};
 use crate::statistics::{ChildStats, StatisticsArgs};
@@ -23,6 +24,7 @@ use crate::{
     PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream, Statistics,
     WindowExpr, validate_child_count,
 };
+use datafusion_physical_expr::EvaluateCtx;
 
 use arrow::compute::concat_batches;
 use arrow::datatypes::SchemaRef;
@@ -294,6 +296,7 @@ impl ExecutionPlan for WindowAggExec {
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         let batch_size = context.session_config().batch_size();
+        let evaluate_ctx = context.evaluate_ctx();
         let input = self.input.execute(partition, context)?;
         let stream = WindowAggStream::new(
             Arc::clone(&self.schema),
@@ -304,6 +307,7 @@ impl ExecutionPlan for WindowAggExec {
             self.ordered_partition_by_indices.clone(),
             batch_size,
         )?
+        .with_evaluate_ctx(evaluate_ctx)
         .into_stream();
         Ok(stream)
     }
@@ -488,6 +492,7 @@ pub struct WindowAggStream {
     /// Maximum number of rows in an output batch, and in one call that
     /// evaluates several partitions
     batch_size: usize,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl WindowAggStream {
@@ -516,7 +521,15 @@ impl WindowAggStream {
             partition_by_sort_keys,
             ordered_partition_by_indices,
             batch_size,
+            evaluate_ctx: EvaluateCtx::default(),
         })
+    }
+
+    /// Sets the [`EvaluateCtx`] used to evaluate the window and partition
+    /// expressions.
+    pub fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     fn compute_aggregates(&self) -> Result<Option<RecordBatch>> {
@@ -531,7 +544,13 @@ impl WindowAggStream {
         let partition_by_sort_keys = self
             .ordered_partition_by_indices
             .iter()
-            .map(|idx| self.partition_by_sort_keys[*idx].evaluate_to_sort_column(&batch))
+            .map(|idx| {
+                evaluate_to_sort_column_with_context(
+                    &self.partition_by_sort_keys[*idx],
+                    &batch,
+                    &self.evaluate_ctx,
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
         let partition_points =
             evaluate_partition_ranges(batch.num_rows(), &partition_by_sort_keys)?;
@@ -540,6 +559,7 @@ impl WindowAggStream {
             &batch,
             &partition_points,
             self.batch_size,
+            &self.evaluate_ctx,
         )?;
 
         // combine with the original cols

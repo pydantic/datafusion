@@ -44,8 +44,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use crate::common::evaluate_to_sort_column_with_context;
 use crate::metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet};
-use crate::sorts::sort::sort_batch;
+use crate::sorts::sort::sort_batch_with_context;
 use crate::statistics::{ChildStats, StatisticsArgs};
 use crate::stream::EmptyRecordBatchStream;
 use crate::{
@@ -64,7 +65,7 @@ use datafusion_common::Result;
 use datafusion_common::tree_node::TreeNodeRecursion;
 use datafusion_common::utils::evaluate_partition_ranges;
 use datafusion_execution::{RecordBatchStream, TaskContext};
-use datafusion_physical_expr::{LexOrdering, PhysicalExpr};
+use datafusion_physical_expr::{EvaluateCtx, LexOrdering, PhysicalExpr};
 use datafusion_physical_expr_common::sort_expr::OrderingRequirements;
 
 use futures::{Stream, StreamExt, ready};
@@ -459,6 +460,7 @@ impl ExecutionPlan for PartialSortExec {
             fetch: self.fetch,
             is_closed: false,
             baseline_metrics: BaselineMetrics::new(&self.metrics_set, partition),
+            evaluate_ctx: context.evaluate_ctx(),
         }))
     }
 
@@ -482,6 +484,7 @@ impl ExecutionPlan for PartialSortExec {
 struct PartialSortStream {
     /// The input plan
     input: SendableRecordBatchStream,
+    evaluate_ctx: EvaluateCtx,
     /// Sort expressions
     expr: LexOrdering,
     /// Length of prefix common to input ordering and required ordering of plan
@@ -819,7 +822,12 @@ impl PartialSortStream {
         };
 
         if let Some(suffix_ordering) = &self.suffix_ordering {
-            sort_batch(&batch, suffix_ordering, self.fetch)
+            sort_batch_with_context(
+                &batch,
+                suffix_ordering,
+                self.fetch,
+                &self.evaluate_ctx,
+            )
         } else {
             let row_count = self
                 .fetch
@@ -842,7 +850,13 @@ impl PartialSortStream {
                 self.suffix_ordering
                     .iter()
                     .flat_map(|exprs| exprs.iter())
-                    .map(|expr| expr.evaluate_to_sort_column(batch))
+                    .map(|expr| {
+                        evaluate_to_sort_column_with_context(
+                            expr,
+                            batch,
+                            &self.evaluate_ctx,
+                        )
+                    })
                     .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -903,7 +917,13 @@ impl PartialSortStream {
 
     fn get_prefix_ranges(&self, batch: &RecordBatch) -> Result<Vec<Range<usize>>> {
         let common_prefix_sort_keys = (0..self.common_prefix_length)
-            .map(|idx| self.expr[idx].evaluate_to_sort_column(batch))
+            .map(|idx| {
+                evaluate_to_sort_column_with_context(
+                    &self.expr[idx],
+                    batch,
+                    &self.evaluate_ctx,
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
         evaluate_partition_ranges(batch.num_rows(), &common_prefix_sort_keys)
     }
@@ -919,8 +939,16 @@ impl PartialSortStream {
         let current_row = batch.slice(0, 1);
 
         for sort_expr in self.expr.iter().take(self.common_prefix_length) {
-            let previous_key = sort_expr.evaluate_to_sort_column(&previous_row)?;
-            let current_key = sort_expr.evaluate_to_sort_column(&current_row)?;
+            let previous_key = evaluate_to_sort_column_with_context(
+                sort_expr,
+                &previous_row,
+                &self.evaluate_ctx,
+            )?;
+            let current_key = evaluate_to_sort_column_with_context(
+                sort_expr,
+                &current_row,
+                &self.evaluate_ctx,
+            )?;
             let comparator = make_comparator(
                 previous_key.values.as_ref(),
                 current_key.values.as_ref(),

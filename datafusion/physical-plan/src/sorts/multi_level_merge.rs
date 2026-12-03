@@ -24,6 +24,7 @@ use crate::spill::gc_view_arrays;
 use crate::spill::spill_manager::GetSlicedSize;
 use crate::stream::{ObservedStream, RecordBatchStreamAdapter};
 use datafusion_execution::{RecordBatchStream, SendableRecordBatchStream};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::sort_expr::LexOrdering;
 use futures::TryStreamExt;
 use futures::{Stream, StreamExt};
@@ -175,6 +176,7 @@ pub(crate) struct MultiLevelMergeBuilder {
     size_intermediate_merges: bool,
     fetch: Option<usize>,
     enable_round_robin_tie_breaker: bool,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl Debug for MultiLevelMergeBuilder {
@@ -218,7 +220,13 @@ impl MultiLevelMergeBuilder {
             size_intermediate_merges: false,
             enable_round_robin_tie_breaker,
             fetch,
+            evaluate_ctx: EvaluateCtx::default(),
         }
+    }
+
+    pub(super) fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     pub(super) fn with_merge_pool(mut self, pool: Option<Arc<MergeMemoryPool>>) -> Self {
@@ -575,7 +583,8 @@ impl MultiLevelMergeBuilder {
             })
             .with_round_robin_tie_breaker(self.enable_round_robin_tie_breaker)
             .with_streams(streams)
-            .with_max_batch_bytes(self.max_batch_bytes);
+            .with_max_batch_bytes(self.max_batch_bytes)
+            .with_evaluate_ctx(self.evaluate_ctx.clone());
 
         if !all_in_memory {
             // Don't track memory used by this stream as we reserve that memory by worst case sceneries

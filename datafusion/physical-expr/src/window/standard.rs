@@ -5,6 +5,8 @@
 //! Physical exec for standard window function expressions.
 
 use std::any::Any;
+
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -87,7 +89,8 @@ impl StandardWindowExpr {
         batch: &RecordBatch,
         partitions: &[Range<usize>],
     ) -> Result<ArrayRef> {
-        let mut values = self.evaluate_args(batch)?;
+        let ctx = EvaluateCtx::current().unwrap_or_default();
+        let mut values = self.evaluate_args_with_context(batch, &ctx)?;
         let order_bys = get_orderby_values(self.order_by_columns(batch)?);
         let ranges =
             calculate_frames(&self.window_frame, &self.order_by, &order_bys, partitions)?;
@@ -132,7 +135,8 @@ impl WindowExpr for StandardWindowExpr {
             let sort_partition_points = evaluate_partition_ranges(num_rows, &columns)?;
             evaluator.evaluate_all_with_rank(num_rows, &sort_partition_points)
         } else {
-            let values = self.evaluate_args(batch)?;
+            let ctx = EvaluateCtx::current().unwrap_or_default();
+            let values = self.evaluate_args_with_context(batch, &ctx)?;
             evaluator.evaluate_all(&values, num_rows)
         }
     }
@@ -172,6 +176,7 @@ impl WindowExpr for StandardWindowExpr {
         // create a WindowAggState to clone when `window_agg_state` does not contain the respective
         // group, which is faster than potentially creating a new one at every iteration
         let new_state = WindowAggState::new(out_type)?;
+        let ctx = EvaluateCtx::current().unwrap_or_default();
         for (partition_row, partition_batch_state) in partition_batches.iter() {
             let window_state =
                 if let Some(window_state) = window_agg_state.get_mut(partition_row) {
@@ -197,7 +202,7 @@ impl WindowExpr for StandardWindowExpr {
             let state = &mut window_state.state;
 
             let batch_ref = &partition_batch_state.record_batch;
-            let mut values = self.evaluate_args(batch_ref)?;
+            let mut values = self.evaluate_args_with_context(batch_ref, &ctx)?;
             let uses_window_frame = evaluator.uses_window_frame();
             let order_bys = if uses_window_frame || evaluator.include_rank() {
                 get_orderby_values(self.order_by_columns(batch_ref)?)

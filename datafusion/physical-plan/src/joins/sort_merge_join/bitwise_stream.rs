@@ -133,6 +133,7 @@ use datafusion_execution::memory_pool::MemoryReservation;
 use datafusion_execution::{
     SendableRecordBatchStream, SpillFile, TryEmitter, async_try_stream,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExprRef;
 
 use futures::StreamExt;
@@ -141,11 +142,12 @@ use futures::StreamExt;
 fn evaluate_join_keys(
     batch: &RecordBatch,
     on: &[PhysicalExprRef],
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     on.iter()
         .map(|expr| {
             let num_rows = batch.num_rows();
-            let val = expr.evaluate(batch)?;
+            let val = expr.evaluate_with_context(batch, ctx)?;
             val.into_array(num_rows)
         })
         .collect()
@@ -308,6 +310,7 @@ pub(crate) struct BitwiseSortMergeJoinStream {
     spill_manager: SpillManager,
     runtime_env: Arc<datafusion_execution::runtime_env::RuntimeEnv>,
     inner_buffer_size: usize,
+    evaluate_ctx: EvaluateCtx,
 
     // Cached comparators — pre-built to avoid per-row type dispatch.
     /// Comparator for outer vs inner key comparison
@@ -345,6 +348,7 @@ impl BitwiseSortMergeJoinStream {
         reservation: MemoryReservation,
         spill_manager: SpillManager,
         runtime_env: Arc<datafusion_execution::runtime_env::RuntimeEnv>,
+        evaluate_ctx: EvaluateCtx,
     ) -> Result<SendableRecordBatchStream> {
         debug_assert!(
             matches!(
@@ -403,6 +407,7 @@ impl BitwiseSortMergeJoinStream {
             spill_manager,
             runtime_env,
             inner_buffer_size: 0,
+            evaluate_ctx,
             outer_inner_cmp: None,
             outer_self_cmp: None,
             inner_self_cmp: None,
@@ -550,7 +555,8 @@ impl BitwiseSortMergeJoinStream {
                     if batch_num_rows == 0 {
                         continue;
                     }
-                    let keys = evaluate_join_keys(&batch, &self.on_outer)?;
+                    let keys =
+                        evaluate_join_keys(&batch, &self.on_outer, &self.evaluate_ctx)?;
                     self.outer_batch = Some(batch);
                     self.outer_offset = 0;
                     self.outer_key_arrays = keys;
@@ -586,7 +592,8 @@ impl BitwiseSortMergeJoinStream {
                     if batch_num_rows == 0 {
                         continue;
                     }
-                    let keys = evaluate_join_keys(&batch, &self.on_inner)?;
+                    let keys =
+                        evaluate_join_keys(&batch, &self.on_inner, &self.evaluate_ctx)?;
                     self.inner_batch = Some(batch);
                     self.inner_offset = 0;
                     self.inner_key_arrays = keys;
@@ -846,6 +853,7 @@ impl BitwiseSortMergeJoinStream {
                             outer_group_start,
                             outer_group_len,
                             matched_count,
+                            &self.evaluate_ctx,
                         )?;
                     }
                     Some(Err(e)) => return Err(e),
@@ -874,6 +882,7 @@ impl BitwiseSortMergeJoinStream {
                     outer_group_start,
                     outer_group_len,
                     matched_count,
+                    &self.evaluate_ctx,
                 )?;
                 if matched_count == outer_group_len {
                     break 'outer;
@@ -1262,6 +1271,7 @@ fn eval_filter_for_inner_slice(
     outer_group_len: usize,
     // Passed in to avoid recounting bits we just counted at the call site.
     mut matched_count: usize,
+    ctx: &EvaluateCtx,
 ) -> Result<usize> {
     debug_assert_eq!(
         matched_count,
@@ -1279,6 +1289,7 @@ fn eval_filter_for_inner_slice(
             outer_slice,
             inner_slice,
             inner_row,
+            ctx,
         )?;
 
         // OR filter results into the matched bitset. Both sides are
@@ -1346,6 +1357,7 @@ fn evaluate_filter_for_inner_row(
     outer_slice: &RecordBatch,
     inner_batch: &RecordBatch,
     inner_idx: usize,
+    ctx: &EvaluateCtx,
 ) -> Result<BooleanArray> {
     let num_outer_rows = outer_slice.num_rows();
 
@@ -1395,7 +1407,7 @@ fn evaluate_filter_for_inner_row(
     )?;
     let result = filter
         .expression()
-        .evaluate(&filter_batch)?
+        .evaluate_with_context(&filter_batch, ctx)?
         .into_array(num_outer_rows)?;
     let bool_arr = result
         .as_any()

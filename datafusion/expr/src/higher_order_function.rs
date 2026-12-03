@@ -26,6 +26,7 @@ use datafusion_common::{
 };
 use datafusion_expr_common::dyn_eq::{DynEq, DynHash};
 use datafusion_expr_common::signature::Volatility;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use std::any::Any;
 use std::cmp::Ordering;
@@ -261,6 +262,7 @@ pub struct LambdaArgument {
     /// For example, for `array_transform([2], v -> v + a + b)`,
     /// this will be a `RecordBatch` with two columns, `a` and `b`
     captures: Option<RecordBatch>,
+    ctx: EvaluateCtx,
 }
 
 impl LambdaArgument {
@@ -306,7 +308,17 @@ impl LambdaArgument {
             body,
             schema,
             captures,
+            ctx: EvaluateCtx::default(),
         }
+    }
+
+    /// Sets the [`EvaluateCtx`] that [`Self::evaluate`] passes to the body.
+    ///
+    /// Without a context, [`Self::evaluate`] calls
+    /// [`PhysicalExpr::evaluate`] on the body.
+    pub fn with_evaluate_ctx(mut self, ctx: EvaluateCtx) -> Self {
+        self.ctx = ctx;
+        self
     }
 
     /// Evaluate this lambda
@@ -379,7 +391,11 @@ impl LambdaArgument {
             args,
         )?;
 
-        self.body.evaluate(&merged)
+        if self.ctx.is_empty() {
+            self.body.evaluate(&merged)
+        } else {
+            self.body.evaluate_with_context(&merged, &self.ctx)
+        }
     }
 }
 
