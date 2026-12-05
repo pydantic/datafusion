@@ -58,6 +58,7 @@ use datafusion_proto::physical_plan::{
     PhysicalProtoConverterExtension,
 };
 use datafusion_proto::protobuf::PhysicalExprNode;
+use datafusion_proto::protobuf::physical_expr_node::ExprType;
 use prost::Message;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
@@ -365,6 +366,45 @@ fn test_dynamic_filter_expression_id_is_stable_between_serializations() -> Resul
         "Expected the same dynamic filter expression id across serializations"
     );
 
+    Ok(())
+}
+
+/// The proto node holds only the descriptor of a dynamic filter. A value that
+/// a run published does not travel with the plan: a decoded filter reads the
+/// slot of its `expression_id` in the run that evaluates it.
+#[test]
+fn test_dynamic_filter_serializes_only_the_descriptor() -> Result<()> {
+    let filter_expr = make_dynamic_filter();
+    let filter = filter_expr
+        .downcast_ref::<DynamicFilterPhysicalExpr>()
+        .expect("Expected dynamic filter");
+    let run = TaskContext::default().evaluate_ctx();
+    filter.update(&run, lit(false))?;
+
+    let codec = DefaultPhysicalExtensionCodec {};
+    let converter = DeduplicatingProtoConverter {};
+    let proto = converter.physical_expr_to_proto(&filter_expr, &codec)?;
+    let Some(ExprType::DynamicFilter(node)) = &proto.expr_type else {
+        panic!("Expected a DynamicFilter node, got {proto:?}");
+    };
+    assert_eq!(node.children.len(), 1);
+    assert!(node.remapped_children.is_empty());
+    assert_eq!(proto.expr_id, filter_expr.expression_id());
+
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
+    let task_ctx = SessionContext::new().task_ctx();
+    let decode_ctx = PhysicalPlanDecodeContext::new(task_ctx.as_ref(), &codec);
+    let decoded = converter.proto_to_physical_expr(&proto, &schema, &decode_ctx)?;
+    assert_eq!(decoded.expression_id(), filter_expr.expression_id());
+    let decoded = decoded
+        .downcast_ref::<DynamicFilterPhysicalExpr>()
+        .expect("Expected dynamic filter");
+
+    // A fresh run has no value, so the decoded filter is `true`.
+    let fresh = TaskContext::default().evaluate_ctx();
+    assert_eq!(decoded.current(&fresh)?.to_string(), "true");
+    // The run that published the value shares the slot by `expression_id`.
+    assert_eq!(decoded.current(&run)?.to_string(), "false");
     Ok(())
 }
 

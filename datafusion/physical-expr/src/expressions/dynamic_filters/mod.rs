@@ -509,13 +509,12 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
 
         Ok(Some(protobuf::PhysicalExprNode {
             expr_id: Some(self.id()),
-            expr_type: Some(ExprType::DynamicFilter(Box::new(
+            expr_type: Some(ExprType::DynamicFilter(
                 protobuf::PhysicalDynamicFilterNode {
                     children,
                     remapped_children,
-                    ..Default::default()
                 },
-            ))),
+            )),
         }))
     }
 }
@@ -544,8 +543,7 @@ impl DynamicFilterPhysicalExpr {
         let protobuf::PhysicalDynamicFilterNode {
             children,
             remapped_children,
-            ..
-        } = df.as_ref();
+        } = df;
 
         let children = children
             .iter()

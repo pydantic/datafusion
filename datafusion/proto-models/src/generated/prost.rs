@@ -1651,7 +1651,7 @@ pub mod physical_expr_node {
         #[prost(message, tag = "22")]
         ScalarSubquery(super::PhysicalScalarSubqueryExprNode),
         #[prost(message, tag = "23")]
-        DynamicFilter(::prost::alloc::boxed::Box<super::PhysicalDynamicFilterNode>),
+        DynamicFilter(super::PhysicalDynamicFilterNode),
         #[prost(message, tag = "24")]
         HigherOrderUdf(super::PhysicalHigherOrderUdfNode),
         #[prost(message, tag = "25")]
@@ -1678,18 +1678,14 @@ pub struct PhysicalLiteralNode {
         ::prost::alloc::string::String,
     >,
 }
+/// A dynamic filter's descriptor. Its value belongs to a run, so it is not
+/// serialized: the decoded filter starts as `true` in each run.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PhysicalDynamicFilterNode {
     #[prost(message, repeated, tag = "1")]
     pub children: ::prost::alloc::vec::Vec<PhysicalExprNode>,
     #[prost(message, repeated, tag = "2")]
     pub remapped_children: ::prost::alloc::vec::Vec<PhysicalExprNode>,
-    #[prost(uint64, tag = "3")]
-    pub generation: u64,
-    #[prost(message, optional, boxed, tag = "4")]
-    pub inner_expr: ::core::option::Option<::prost::alloc::boxed::Box<PhysicalExprNode>>,
-    #[prost(bool, tag = "5")]
-    pub is_complete: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PhysicalSqlSimilarToPatternNode {
