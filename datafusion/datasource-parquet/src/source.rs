@@ -3,6 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 //! ParquetSource implementation for reading parquet files
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::sync::Arc;
@@ -34,7 +35,9 @@ use datafusion_datasource::TableSchema;
 use datafusion_datasource::file::FileSource;
 use datafusion_datasource::file_scan_config::FileScanConfig;
 use datafusion_functions::core::file_row_index::FileRowIndexFunc;
-use datafusion_physical_expr::expressions::{Column, DynamicFilterTracking};
+use datafusion_physical_expr::expressions::{
+    Column, DynamicFilterPhysicalExpr, DynamicFilterTracking,
+};
 use datafusion_physical_expr::projection::ProjectionExprs;
 use datafusion_physical_expr::utils::split_conjunction;
 use datafusion_physical_expr::{EquivalenceProperties, conjunction};
@@ -319,6 +322,8 @@ pub struct ParquetSource {
     /// Pool charged for the row group a `reverse_rows` scan buffers. Set by
     /// [`FileSource::with_memory_pool`] when the scan is opened.
     memory_pool: Option<Arc<dyn MemoryPool>>,
+    /// Set by [`FileSource::with_evaluate_ctx`] when the scan is opened.
+    eval_ctx: EvaluateCtx,
     /// Sort order driving `PreparedAccessPlan::reorder_by_statistics`
     /// in the opener.
     sort_order_for_reorder: Option<LexOrdering>,
@@ -350,6 +355,7 @@ impl ParquetSource {
             reverse_row_groups: false,
             reverse_rows: false,
             memory_pool: None,
+            eval_ctx: EvaluateCtx::planning().clone(),
             sort_order_for_reorder: None,
         }
     }
@@ -661,6 +667,7 @@ impl FileSource for ParquetSource {
             reverse_row_groups: self.reverse_row_groups,
             reverse_rows: self.reverse_rows,
             memory_pool: self.memory_pool.clone(),
+            eval_ctx: self.eval_ctx.clone(),
             sort_order_for_reorder: self.sort_order_for_reorder.clone(),
             virtual_state,
         }))
@@ -720,6 +727,15 @@ impl FileSource for ParquetSource {
         }
         let mut conf = self.clone();
         conf.memory_pool = Some(Arc::clone(memory_pool));
+        Some(Arc::new(conf))
+    }
+
+    /// The predicate is evaluated while scanning (row filter) and while
+    /// pruning files, row groups and pages.
+    fn with_evaluate_ctx(&self, ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
+        self.predicate.as_ref()?;
+        let mut conf = self.clone();
+        conf.eval_ctx = ctx.clone();
         Some(Arc::new(conf))
     }
 
@@ -807,9 +823,12 @@ impl FileSource for ParquetSource {
                 // marker is plan-time metadata ("this scan was eligible for
                 // runtime RG pruning"), so it should still show in that
                 // post-run rendering.
+                // Display has no run. A fresh run state shows every dynamic
+                // filter as `true`, its value before the producer publishes.
+                let display_ctx = EvaluateCtx::for_run(Arc::new(RunState::new()));
                 if let Some(predicate) = self.filter()
-                    && DynamicFilterTracking::classify(&predicate)
-                        .contains_dynamic_filter()
+                    && DynamicFilterTracking::classify(&predicate, &display_ctx)
+                        .is_ok_and(|tracking| tracking.contains_dynamic_filter())
                 {
                     write!(f, ", dynamic_rg_pruning=eligible")?;
                 }
@@ -822,13 +841,19 @@ impl FileSource for ParquetSource {
                 // the actual predicates are built in reference to the physical schema of
                 // each file, which we do not have at this point and hence cannot use.
                 // Instead, we use the logical schema of the file (the table schema without partition columns).
-                if let Some(predicate) = &self.predicate {
+                if let Some(predicate) = &self.predicate
+                    && let Ok(predicate) =
+                        DynamicFilterPhysicalExpr::snapshot_last_published(Arc::clone(
+                            predicate,
+                        ))
+                {
                     let predicate_creation_errors = Count::new();
                     if let Some(pruning_predicate) = build_pruning_predicates(
-                        Some(predicate),
+                        Some(&predicate),
                         self.table_schema.table_schema(),
                         &predicate_creation_errors,
                         self.max_in_list_size(),
+                        &display_ctx,
                     ) {
                         let mut guarantees = pruning_predicate
                             .literal_guarantees()
@@ -1166,6 +1191,7 @@ impl FileSource for ParquetSource {
             reverse_rows,
             // Runtime only: set when the scan is opened.
             memory_pool: _,
+            eval_ctx: _,
             sort_order_for_reorder,
         } = self;
 
@@ -1632,10 +1658,9 @@ mod tests {
         use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
 
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
-        let dynamic = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("v", 0))],
-            lit(true),
-        )) as Arc<dyn PhysicalExpr>;
+        let dynamic = Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::new(
+            Column::new("v", 0),
+        )])) as Arc<dyn PhysicalExpr>;
 
         let source =
             ParquetSource::new(Arc::clone(&schema)).with_predicate(Arc::clone(&dynamic));

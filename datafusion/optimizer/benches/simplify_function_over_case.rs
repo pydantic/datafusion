@@ -21,6 +21,7 @@ use datafusion_expr::{
     Volatility, col, lit,
 };
 use datafusion_optimizer::simplify_expressions::ExprSimplifier;
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr::create_physical_expr;
 use std::hint::black_box;
 use std::sync::Arc;
@@ -155,7 +156,12 @@ fn bench_evaluate(c: &mut Criterion) {
     let mut group = c.benchmark_group("simplify_function_over_case");
     group.throughput(Throughput::Elements(rows as u64));
     group.bench_function("evaluate_8192_rows", |b| {
-        b.iter(|| black_box(expr.evaluate(&batch).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
     group.finish();
 }

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hint::black_box;
 use std::sync::Arc;
 
@@ -346,7 +347,9 @@ fn bench_range_expr_routing_i64(c: &mut Criterion) {
             &num_partitions,
             |b, _| {
                 b.iter(|| {
-                    let res = range_expr.evaluate(&batch).unwrap();
+                    let res = range_expr
+                        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                        .unwrap();
                     black_box(res);
                 });
             },

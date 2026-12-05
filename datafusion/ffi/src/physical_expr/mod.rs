@@ -6,6 +6,7 @@ pub(crate) mod metrics;
 pub(crate) mod partitioning;
 pub(crate) mod sort;
 
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use std::ffi::c_void;
 use std::fmt::{Display, Formatter};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -183,7 +184,7 @@ unsafe extern "C" fn evaluate_fn_wrapper(
     let batch = sresult_return!(wrapped_array_to_record_batch(batch));
     sresult!(
         expr.inner()
-            .evaluate(&batch)
+            .evaluate(&batch, &foreign_call_ctx())
             .and_then(FFI_ColumnarValue::try_from)
     )
 }
@@ -216,7 +217,7 @@ unsafe extern "C" fn evaluate_selection_fn_wrapper(
     );
     sresult!(
         expr.inner()
-            .evaluate_selection(&batch, selection)
+            .evaluate_selection(&batch, selection, &foreign_call_ctx())
             .and_then(FFI_ColumnarValue::try_from)
     )
 }
@@ -361,19 +362,28 @@ unsafe extern "C" fn fmt_sql_fn_wrapper(expr: &FFI_PhysicalExpr) -> FFI_Result<S
     FFI_Result::Ok(result.into())
 }
 
+/// The context of a call that crosses the FFI boundary.
+///
+/// The C ABI does not carry the caller's run state, so each call evaluates in
+/// a new, empty run. A dynamic filter then reads as `true`, which keeps every
+/// row, and the debug check for a missing run state does not fire.
+fn foreign_call_ctx() -> EvaluateCtx {
+    EvaluateCtx::for_run(Arc::new(RunState::new()))
+}
+
 unsafe extern "C" fn snapshot_fn_wrapper(
     expr: &FFI_PhysicalExpr,
 ) -> FFI_Result<FFI_Option<FFI_PhysicalExpr>> {
     let expr = expr.inner();
     sresult!(
-        expr.snapshot()
+        expr.snapshot(&foreign_call_ctx())
             .map(|snapshot| snapshot.map(FFI_PhysicalExpr::from).into())
     )
 }
 
 unsafe extern "C" fn snapshot_generation_fn_wrapper(expr: &FFI_PhysicalExpr) -> u64 {
     let expr = expr.inner();
-    expr.snapshot_generation()
+    expr.snapshot_generation(&foreign_call_ctx())
 }
 
 unsafe extern "C" fn is_volatile_node_fn_wrapper(expr: &FFI_PhysicalExpr) -> bool {
@@ -557,7 +567,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         }
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, _ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         unsafe {
             let batch = df_result!(record_batch_to_wrapped_array(batch.clone()))?;
             df_result!((self.expr.evaluate)(&self.expr, batch))
@@ -577,6 +587,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         &self,
         batch: &RecordBatch,
         selection: &BooleanArray,
+        _ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         unsafe {
             let batch = df_result!(record_batch_to_wrapped_array(batch.clone()))?;
@@ -711,7 +722,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         }
     }
 
-    fn snapshot(&self) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+    fn snapshot(&self, _ctx: &EvaluateCtx) -> Result<Option<Arc<dyn PhysicalExpr>>> {
         unsafe {
             let result = df_result!((self.expr.snapshot)(&self.expr))?;
             Ok(result
@@ -720,7 +731,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         }
     }
 
-    fn snapshot_generation(&self) -> u64 {
+    fn snapshot_generation(&self, _ctx: &EvaluateCtx) -> u64 {
         unsafe { (self.expr.snapshot_generation)(&self.expr) }
     }
 
@@ -755,6 +766,7 @@ impl Display for ForeignPhysicalExpr {
 
 #[cfg(test)]
 mod tests {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Arc;
 
@@ -765,7 +777,7 @@ mod tests {
     #[expect(deprecated)]
     use datafusion_expr::statistics::Distribution;
     use datafusion_physical_expr::expressions::{
-        Column, DynamicFilterPhysicalExpr, NegativeExpr, NotExpr, lit,
+        Column, DynamicFilterPhysicalExpr, NegativeExpr, NotExpr,
     };
     use datafusion_physical_expr_common::physical_expr::{PhysicalExpr, fmt_sql};
 
@@ -783,7 +795,7 @@ mod tests {
 
     #[test]
     fn ffi_physical_expr_expression_id() {
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)));
+        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![]));
         let expected_id = dynamic_filter
             .expression_id()
             .expect("dynamic filters always have an expression ID");
@@ -827,8 +839,14 @@ mod tests {
         let rb = test_record_batch();
 
         assert_eq!(
-            original.evaluate(&rb)?.to_array(3)?.as_ref(),
-            foreign_expr.evaluate(&rb)?.to_array(3)?.as_ref()
+            original
+                .evaluate(&rb, &EvaluateCtx::for_run(Arc::default()))?
+                .to_array(3)?
+                .as_ref(),
+            foreign_expr
+                .evaluate(&rb, &EvaluateCtx::for_run(Arc::default()))?
+                .to_array(3)?
+                .as_ref()
         );
 
         Ok(())
@@ -842,11 +860,19 @@ mod tests {
 
         assert_eq!(
             original
-                .evaluate_selection(&rb, &selection)?
+                .evaluate_selection(
+                    &rb,
+                    &selection,
+                    &EvaluateCtx::for_run(Arc::default())
+                )?
                 .to_array(3)?
                 .as_ref(),
             foreign_expr
-                .evaluate_selection(&rb, &selection)?
+                .evaluate_selection(
+                    &rb,
+                    &selection,
+                    &EvaluateCtx::for_run(Arc::default())
+                )?
                 .to_array(3)?
                 .as_ref()
         );
@@ -981,17 +1007,47 @@ mod tests {
         assert_eq!(left, right);
     }
 
+    /// A dynamic filter crosses the FFI boundary without a run state. It
+    /// evaluates and snapshots as `true` instead of failing.
+    #[test]
+    fn ffi_dynamic_filter_evaluates_without_run_state() -> Result<(), DataFusionError> {
+        use arrow::array::{AsArray, Int32Array};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
+
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        let filter: Arc<dyn PhysicalExpr> = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::new(Column::new("a", 0))],
+        ));
+        let mut ffi_expr = FFI_PhysicalExpr::from(filter);
+        ffi_expr.library_marker_id = crate::mock_foreign_marker_id;
+        let foreign_expr: Arc<dyn PhysicalExpr> = (&ffi_expr).into();
+
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
+        )?;
+        let result = foreign_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
+        assert_eq!(result.as_boolean().true_count(), 3);
+        let snapshot = foreign_expr.snapshot(&EvaluateCtx::for_run(Arc::default()))?;
+        assert_eq!(snapshot.map(|e| e.to_string()), Some("true".to_string()));
+        Ok(())
+    }
+
     #[test]
     fn ffi_physical_expr_snapshots() -> Result<(), DataFusionError> {
         let (original, foreign_expr) = create_test_expr();
 
-        let left = original.snapshot()?;
-        let right = foreign_expr.snapshot()?;
+        let ctx = &EvaluateCtx::for_run(Arc::default());
+        let left = original.snapshot(ctx)?;
+        let right = foreign_expr.snapshot(ctx)?;
         assert_eq!(left, right);
 
         assert_eq!(
-            original.snapshot_generation(),
-            foreign_expr.snapshot_generation()
+            original.snapshot_generation(ctx),
+            foreign_expr.snapshot_generation(ctx)
         );
 
         Ok(())

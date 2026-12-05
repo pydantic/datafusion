@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 use crate::memory_limit::DummyStreamPartition;
@@ -3579,8 +3580,8 @@ impl PhysicalExpr for AssertNotNull {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        let child = self.inner.evaluate(batch)?;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        let child = self.inner.evaluate(batch, ctx)?;
         match child {
             ColumnarValue::Array(a) if a.logical_null_count() > 0 => Err(
                 DataFusionError::Internal("AssertNotNull evaluated to null".to_string()),

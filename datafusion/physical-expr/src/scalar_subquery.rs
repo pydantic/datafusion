@@ -4,6 +4,7 @@
 
 //! Physical expression for uncorrelated scalar subqueries.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -119,7 +120,11 @@ impl PhysicalExpr for ScalarSubqueryExpr {
         Ok(Arc::clone(&self.field))
     }
 
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let value = self.results.get(self.index).ok_or_else(|| {
             internal_datafusion_err!(
                 "ScalarSubqueryExpr evaluated before the subquery was executed"
@@ -260,7 +265,7 @@ mod tests {
             results,
         );
 
-        let result = expr.evaluate(&batch)?;
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         match result {
             ColumnarValue::Scalar(ScalarValue::Int32(Some(42))) => {}
             other => panic!("Expected Scalar(Int32(42)), got {other:?}"),
@@ -282,7 +287,7 @@ mod tests {
             results,
         );
 
-        let result = expr.evaluate(&batch);
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
         assert!(result.is_err());
     }
 

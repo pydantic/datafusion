@@ -1084,12 +1084,12 @@ message PhysicalLiteralNode {
   map<string, string> metadata = 2;
 }
 
+// A dynamic filter's descriptor. Its value belongs to a run, so it is not
+// serialized: the decoded filter starts as `true` in each run.
 message PhysicalDynamicFilterNode {
   repeated PhysicalExprNode children = 1;
   repeated PhysicalExprNode remapped_children = 2;
-  uint64 generation = 3;
-  PhysicalExprNode inner_expr = 4;
-  bool is_complete = 5;
+  reserved 3, 4, 5;
 }
 
 message PhysicalSqlSimilarToPatternNode {

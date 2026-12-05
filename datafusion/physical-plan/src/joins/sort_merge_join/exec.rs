@@ -1134,6 +1134,7 @@ pub(crate) fn sort_merge_join_stream(
             reservation,
             spill_manager,
             context.runtime_env(),
+            context.evaluate_ctx(),
         )?;
         project_stream(stream, projection)
     } else {
@@ -1176,6 +1177,7 @@ pub(crate) fn sort_merge_join_stream(
             reservation,
             spill_manager,
             context.runtime_env(),
+            context.evaluate_ctx(),
         )?;
         project_stream(stream, reorder)
     }

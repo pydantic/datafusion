@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -88,8 +89,8 @@ impl PhysicalExpr for SqlSimilarToPattern {
         self.expr.nullable(input_schema)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        match self.expr.evaluate(batch)? {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        match self.expr.evaluate(batch, ctx)? {
             ColumnarValue::Array(array) => translate_array(&array),
             ColumnarValue::Scalar(scalar) => {
                 Ok(ColumnarValue::Scalar(translate_scalar(&scalar)?))
@@ -277,7 +278,9 @@ mod tests {
         let input = StringArray::from(vec!["a%", "a.b", "a_b"]);
         let expr = SqlSimilarToPattern::new(col("a", &schema)?);
         let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(input)])?;
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_string_array(&result)?;
         assert_eq!(result.value(0), r"^(?:a(?s:.*))$");
         assert_eq!(result.value(1), r"^(?:a\.b)$");

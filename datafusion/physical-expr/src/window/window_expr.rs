@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::any::Any;
 use std::fmt::Debug;
 use std::ops::Range;
@@ -80,12 +81,16 @@ pub trait WindowExpr: Send + Sync + Debug {
 
     /// Evaluate the window function arguments against the batch and return
     /// array ref, normally the resulting `Vec` is a single element one.
-    fn evaluate_args(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>> {
-        evaluate_expressions_to_arrays(&self.expressions(), batch)
+    fn evaluate_args(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<Vec<ArrayRef>> {
+        evaluate_expressions_to_arrays(&self.expressions(), batch, ctx)
     }
 
     /// Evaluate the window function values against the batch
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ArrayRef>;
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ArrayRef>;
 
     /// Evaluates the window function on `partitions`, consecutive ranges of
     /// whole partitions in `batch`, in one call, and returns one result per
@@ -96,6 +101,7 @@ pub trait WindowExpr: Send + Sync + Debug {
         &self,
         _batch: &RecordBatch,
         _partitions: &[Range<usize>],
+        _ctx: &EvaluateCtx,
     ) -> Result<Option<ArrayRef>> {
         Ok(None)
     }
@@ -121,10 +127,14 @@ pub trait WindowExpr: Send + Sync + Debug {
     fn order_by(&self) -> &[PhysicalSortExpr];
 
     /// Get order by columns, empty if absent
-    fn order_by_columns(&self, batch: &RecordBatch) -> Result<Vec<SortColumn>> {
+    fn order_by_columns(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<Vec<SortColumn>> {
         self.order_by()
             .iter()
-            .map(|e| e.evaluate_to_sort_column(batch))
+            .map(|e| e.evaluate_to_sort_column(batch, ctx))
             .collect()
     }
 
@@ -210,7 +220,11 @@ pub trait AggregateWindowExpr: WindowExpr {
     fn is_constant_in_partition(&self) -> bool;
 
     /// Evaluates the window function against the batch.
-    fn aggregate_evaluate(&self, batch: &RecordBatch) -> Result<ArrayRef> {
+    fn aggregate_evaluate(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ArrayRef> {
         let mut accumulator = self.get_accumulator()?;
         let mut last_range = Range { start: 0, end: 0 };
         let sort_options = self.order_by().iter().map(|o| o.options).collect();
@@ -224,6 +238,7 @@ pub trait AggregateWindowExpr: WindowExpr {
             &mut window_frame_ctx,
             0,
             false,
+            ctx,
         )
     }
 
@@ -235,6 +250,7 @@ pub trait AggregateWindowExpr: WindowExpr {
         &self,
         batch: &RecordBatch,
         partitions: &[Range<usize>],
+        ctx: &EvaluateCtx,
     ) -> Result<Option<ArrayRef>> {
         // `iter_to_array` gives each value of a dictionary its own key, so the
         // keys of one array for many partitions can overflow, see
@@ -251,9 +267,9 @@ pub trait AggregateWindowExpr: WindowExpr {
         }
         let offset = span.start;
         let batch = batch.slice(offset, span.len());
-        let values = self.evaluate_args(&batch)?;
+        let values = self.evaluate_args(&batch, ctx)?;
         let filter_mask_arr =
-            evaluate_expressions_to_arrays(self.filter_expr(), &batch)?.pop();
+            evaluate_expressions_to_arrays(self.filter_expr(), &batch, ctx)?.pop();
         let filter_mask = filter_mask_arr
             .as_deref()
             .map(as_boolean_array)
@@ -265,7 +281,7 @@ pub trait AggregateWindowExpr: WindowExpr {
                 .map(|p| p.start - offset..p.end - offset)
                 .collect()
         } else {
-            let order_bys = get_orderby_values(self.order_by_columns(&batch)?);
+            let order_bys = get_orderby_values(self.order_by_columns(&batch, ctx)?);
             calculate_frames(
                 self.get_window_frame(),
                 self.order_by(),
@@ -313,12 +329,13 @@ pub trait AggregateWindowExpr: WindowExpr {
     ) -> Result<()> {
         let field = self.field()?;
         let out_type = field.data_type();
+        let ctx = eval_ctx.evaluate_ctx();
         // Every partition consults the same most recent input row, so its
         // ORDER BY values can be evaluated once, outside the per-partition
         // loop.
         let most_recent_row_order_bys = eval_ctx
             .most_recent_row
-            .map(|batch| self.order_by_columns(batch))
+            .map(|batch| self.order_by_columns(batch, ctx))
             .transpose()?
             .map(get_orderby_values);
         for (partition_row, partition_batch_state) in partition_batches.iter() {
@@ -362,6 +379,7 @@ pub trait AggregateWindowExpr: WindowExpr {
                 window_frame_ctx,
                 state.last_calculated_index,
                 !partition_batch_state.is_end,
+                ctx,
             )?;
             state.update(&out_col, partition_batch_state)?;
         }
@@ -390,13 +408,14 @@ pub trait AggregateWindowExpr: WindowExpr {
         window_frame_ctx: &mut WindowFrameContext,
         mut idx: usize,
         not_end: bool,
+        ctx: &EvaluateCtx,
     ) -> Result<ArrayRef> {
-        let values = self.evaluate_args(record_batch)?;
+        let values = self.evaluate_args(record_batch, ctx)?;
 
         // Evaluate filter mask once per record batch if present
         let filter_mask_arr: Option<ArrayRef> = match self.filter_expr() {
             Some(expr) => {
-                let value = expr.evaluate(record_batch)?;
+                let value = expr.evaluate(record_batch, ctx)?;
                 Some(value.into_array(record_batch.num_rows())?)
             }
             None => None,
@@ -424,7 +443,7 @@ pub trait AggregateWindowExpr: WindowExpr {
             let value = accumulator.evaluate()?;
             return value.to_array_of_size(record_batch.num_rows());
         }
-        let order_bys = get_orderby_values(self.order_by_columns(record_batch)?);
+        let order_bys = get_orderby_values(self.order_by_columns(record_batch, ctx)?);
 
         // We iterate on each row to perform a running calculation.
         let length = values[0].len();
@@ -784,6 +803,9 @@ pub struct WindowEvalContext<'a> {
     /// decide whether pending window frames can be finalized before their
     /// partition receives more data.
     pub most_recent_row: Option<&'a RecordBatch>,
+    /// The context for evaluating expressions. `None` means
+    /// [`EvaluateCtx::empty`].
+    pub evaluate_ctx: Option<&'a EvaluateCtx>,
 }
 
 impl<'a> WindowEvalContext<'a> {
@@ -791,6 +813,20 @@ impl<'a> WindowEvalContext<'a> {
     pub fn with_most_recent_row(mut self, batch: Option<&'a RecordBatch>) -> Self {
         self.most_recent_row = batch;
         self
+    }
+
+    /// Sets the context for evaluating expressions (see [`Self::evaluate_ctx`]).
+    pub fn with_evaluate_ctx(mut self, ctx: &'a EvaluateCtx) -> Self {
+        self.evaluate_ctx = Some(ctx);
+        self
+    }
+
+    /// Returns the context for evaluating expressions.
+    pub fn evaluate_ctx(&self) -> &'a EvaluateCtx {
+        match self.evaluate_ctx {
+            Some(ctx) => ctx,
+            None => EvaluateCtx::planning(),
+        }
     }
 }
 

@@ -129,6 +129,7 @@
 //! See [`PartialReduceHashAggregateStream`] for details.
 #![expect(rustdoc::private_intra_doc_links)]
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -177,7 +178,7 @@ use datafusion_expr::interval_arithmetic::Interval;
 use datafusion_expr::{Accumulator, Aggregate, AggregateMetrics};
 use datafusion_physical_expr::aggregate::AggregateFunctionExpr;
 use datafusion_physical_expr::equivalence::ProjectionMapping;
-use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, lit};
+use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
 use datafusion_physical_expr::projection::expr_column_statistics;
 use datafusion_physical_expr::{
     ConstExpr, EquivalenceProperties, physical_exprs_contains,
@@ -780,6 +781,30 @@ struct AggrDynFilter {
     /// contains an entry for every accumulator. For example, `min(a), max(b)` produces
     /// entries for `min(a)` and `max(b)`.
     accumulator_dyn_filter_info: Vec<PerAccumulatorDynFilter>,
+}
+
+impl AggrDynFilter {
+    /// Returns the instance of this filter for the run of `ctx`, with bounds
+    /// that only the partitions of that run share. Without a run state,
+    /// returns a fresh instance.
+    fn for_run(&self, ctx: &EvaluateCtx) -> Arc<Self> {
+        let init = || Self {
+            filter: Arc::clone(&self.filter),
+            accumulator_dyn_filter_info: self
+                .accumulator_dyn_filter_info
+                .iter()
+                .map(|info| PerAccumulatorDynFilter {
+                    aggr_type: info.aggr_type.clone(),
+                    aggr_index: info.aggr_index,
+                    shared_bound: Arc::new(Mutex::new(ScalarValue::Null)),
+                })
+                .collect(),
+        };
+        match (ctx.run_state(), self.filter.expression_id()) {
+            (Ok(run_state), Some(id)) => run_state.get_or_insert_with(id, init),
+            _ => Arc::new(init()),
+        }
+    }
 }
 
 // ---- Aggregate Dynamic Filter Utility Structs ----
@@ -1993,7 +2018,7 @@ impl AggregateExec {
 
         if !aggr_dyn_filters.is_empty() {
             self.dynamic_filter = Some(Arc::new(AggrDynFilter {
-                filter: Arc::new(DynamicFilterPhysicalExpr::new(all_cols, lit(true))),
+                filter: Arc::new(DynamicFilterPhysicalExpr::new(all_cols)),
                 accumulator_dyn_filter_info: aggr_dyn_filters,
             }))
         }
@@ -2368,13 +2393,6 @@ impl ExecutionPlan for AggregateExec {
     }
 
     fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
-        if let Some(dynamic_filter) = &self.dynamic_filter {
-            dynamic_filter.filter.reset();
-            for accumulator_filter in &dynamic_filter.accumulator_dyn_filter_info {
-                *accumulator_filter.shared_bound.lock() = ScalarValue::Null;
-            }
-        }
-
         let mut aggregate = (*self).clone();
         aggregate.metrics = ExecutionPlanMetricsSet::new();
         Ok(Arc::new(aggregate))
@@ -3304,7 +3322,13 @@ pub fn evaluate_many(
     batch: &RecordBatch,
 ) -> Result<Vec<Vec<ArrayRef>>> {
     expr.iter()
-        .map(|expr| evaluate_expressions_to_arrays(expr, batch))
+        .map(|expr| {
+            evaluate_expressions_to_arrays(
+                expr,
+                batch,
+                &EvaluateCtx::for_run(Arc::default()),
+            )
+        })
         .collect()
 }
 
@@ -3418,6 +3442,7 @@ pub(crate) fn max_duplicate_ordinal(groups: &[Vec<bool>]) -> usize {
 pub fn evaluate_group_by(
     group_by: &PhysicalGroupBy,
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<Vec<ArrayRef>>> {
     let max_ordinal = max_duplicate_ordinal(&group_by.groups);
     let mut ordinal_per_pattern: HashMap<&[bool], usize> =
@@ -3425,10 +3450,12 @@ pub fn evaluate_group_by(
     let exprs = evaluate_expressions_to_arrays(
         group_by.expr.iter().map(|(expr, _)| expr),
         batch,
+        ctx,
     )?;
     let null_exprs = evaluate_expressions_to_arrays(
         group_by.null_expr.iter().map(|(expr, _)| expr),
         batch,
+        ctx,
     )?;
 
     group_by
@@ -3483,6 +3510,7 @@ mod tests {
         BarrierExec, BlockingExec, PanicExec, StatisticsExec,
         assert_strong_count_converges_to_zero,
     };
+    use datafusion_physical_expr::expressions::lit;
 
     use arrow::array::AsArray;
     use arrow::array::{
@@ -7534,6 +7562,7 @@ mod tests {
         fn evaluate(
             &self,
             batch: &RecordBatch,
+            ctx: &EvaluateCtx,
         ) -> Result<datafusion_expr::ColumnarValue> {
             self.batch_types.lock().push(
                 batch
@@ -7542,7 +7571,7 @@ mod tests {
                     .map(|column| column.data_type().clone())
                     .collect(),
             );
-            self.column.evaluate(batch)
+            self.column.evaluate(batch, ctx)
         }
 
         fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
@@ -10225,10 +10254,9 @@ mod tests {
 
         // Assertion 1: A filter with the same children can override the existing
         // dynamic filter.
-        let new_df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![col("a", &schema)?],
-            lit(false),
-        ));
+        let new_df = Arc::new(DynamicFilterPhysicalExpr::new(vec![col("a", &schema)?]));
+        let run = TaskContext::default().evaluate_ctx();
+        new_df.update(&run, lit(false))?;
         let agg = agg.set_dynamic_filter(Arc::clone(&new_df))?;
         let produced = agg.dynamic_expressions_produced();
         assert_eq!(produced.len(), 1);
@@ -10238,7 +10266,7 @@ mod tests {
         let swapped = produced[0]
             .downcast_ref::<DynamicFilterPhysicalExpr>()
             .expect("produced expression should be a DynamicFilterPhysicalExpr")
-            .current()?;
+            .current(&run)?;
         assert_eq!(format!("{swapped}"), format!("{}", lit(false)));
 
         // Assertion 2: A filter that has been through `PhysicalExpr::with_new_children`
@@ -10262,10 +10290,8 @@ mod tests {
     fn test_plan_contains_expression_id_recurses_plans_and_expressions() -> Result<()> {
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
         let empty: Arc<dyn ExecutionPlan> = Arc::new(EmptyExec::new(Arc::clone(&schema)));
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![col("a", &schema)?],
-            lit(true),
-        ));
+        let dynamic_filter =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![col("a", &schema)?]));
         let expression_id = dynamic_filter
             .expression_id()
             .expect("dynamic filters always have an expression ID");
@@ -10315,10 +10341,7 @@ mod tests {
         )?;
         assert!(agg.dynamic_expressions_produced().is_empty());
 
-        let df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![col("a", &schema)?],
-            lit(true),
-        ));
+        let df = Arc::new(DynamicFilterPhysicalExpr::new(vec![col("a", &schema)?]));
         assert!(agg.set_dynamic_filter(df).is_err());
         Ok(())
     }
@@ -10343,16 +10366,16 @@ mod tests {
             Arc::clone(&schema),
         )?;
 
-        let df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("bad", 99)) as _],
-            lit(true),
-        ));
+        let df =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![
+                Arc::new(Column::new("bad", 99)) as _,
+            ]));
         assert!(agg.set_dynamic_filter(df).is_err());
         Ok(())
     }
 
     #[test]
-    fn test_aggregate_exec_reset_state() -> Result<()> {
+    fn test_aggregate_dynamic_filter_state_is_per_run() -> Result<()> {
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
         let child = Arc::new(EmptyExec::new(Arc::clone(&schema)));
 
@@ -10370,37 +10393,27 @@ mod tests {
             Arc::clone(&schema),
         )?;
 
-        let df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![col("a", &schema)?],
-            lit(false),
-        ));
-        let agg = Arc::new(agg.set_dynamic_filter(Arc::clone(&df))?);
+        let df = Arc::new(DynamicFilterPhysicalExpr::new(vec![col("a", &schema)?]));
+        let agg = agg.set_dynamic_filter(Arc::clone(&df))?;
+        let template = agg.dynamic_filter.as_ref().expect("dynamic filter is set");
 
-        // Simulate an iteration setting a shared bound and completing the filter
-        if let Some(dyn_filter) = &agg.dynamic_filter {
-            for info in &dyn_filter.accumulator_dyn_filter_info {
-                *info.shared_bound.lock() = ScalarValue::Int64(Some(42));
-            }
-            dyn_filter.filter.mark_complete();
+        // One run sets a shared bound and completes the filter.
+        let run_1 = TaskContext::default().evaluate_ctx();
+        let state_1 = template.for_run(&run_1);
+        for info in &state_1.accumulator_dyn_filter_info {
+            *info.shared_bound.lock() = ScalarValue::Int64(Some(42));
         }
+        df.mark_complete(&run_1)?;
+        assert!(Arc::ptr_eq(&state_1, &template.for_run(&run_1)));
 
-        // Call reset_state
-        let reset_plan = agg.reset_state()?;
-        let reset_agg = reset_plan
-            .downcast_ref::<AggregateExec>()
-            .expect("should downcast back to AggregateExec");
-
-        let dyn_filter = reset_agg
-            .dynamic_filter
-            .as_ref()
-            .expect("dynamic filter should be retained");
-
-        for info in &dyn_filter.accumulator_dyn_filter_info {
+        // Another run starts with fresh bounds and an incomplete filter.
+        let run_2 = TaskContext::default().evaluate_ctx();
+        let state_2 = template.for_run(&run_2);
+        for info in &state_2.accumulator_dyn_filter_info {
             assert_eq!(*info.shared_bound.lock(), ScalarValue::Null);
         }
-
-        let current_expr = dyn_filter.filter.current()?;
-        assert_eq!(format!("{current_expr}"), format!("{}", lit(true)));
+        assert!(!df.is_complete(&run_2)?);
+        assert_eq!(df.current(&run_2)?.to_string(), "true");
 
         Ok(())
     }

@@ -12,6 +12,7 @@ use arrow::{
     row::{RowConverter, Rows, SortField},
 };
 use datafusion_expr::{ColumnarValue, Operator};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Borrow;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -124,6 +125,7 @@ pub struct TopK {
     /// to be greater (by byte order, after row conversion) than the top K,
     /// which means the top K won't change and the computation can be finished early.
     pub(crate) finished: bool,
+    eval_ctx: EvaluateCtx,
 }
 
 /// For more background, please also see the [Dynamic Filters: Passing Information Between Operators During Execution for 25x Faster Queries blog]
@@ -191,6 +193,8 @@ pub struct TopKDynamicFilters {
     /// concurrent emitters use this atomic counter instead of taking an
     /// exclusive lock just to mark their partition done.
     remaining_topk_emitters: AtomicUsize,
+    /// The initial value of `remaining_topk_emitters`.
+    topk_emitter_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -261,11 +265,12 @@ impl<'a> TopKHeapBoundary<'a> {
     fn threshold_values(
         &self,
         sort_exprs: &[PhysicalSortExpr],
+        ctx: &EvaluateCtx,
     ) -> Result<Vec<ScalarValue>> {
         let mut scalar_values = Vec::with_capacity(sort_exprs.len());
         let row = self.batch.slice(self.row.index, 1);
         for sort_expr in sort_exprs {
-            let value = sort_expr.expr.evaluate(&row)?;
+            let value = sort_expr.expr.evaluate(&row, ctx)?;
 
             let scalar = match value {
                 ColumnarValue::Scalar(scalar) => scalar,
@@ -304,6 +309,29 @@ impl TopKDynamicFilters {
             shared_threshold: None,
             expr,
             remaining_topk_emitters: AtomicUsize::new(topk_emitter_count),
+            topk_emitter_count,
+        }
+    }
+
+    /// Returns the instance of `template` for the run of `ctx`, keyed by the
+    /// `expression_id` of its dynamic filter. Without a run state, returns a
+    /// fresh instance.
+    pub(crate) fn for_run(
+        template: &Arc<RwLock<Self>>,
+        ctx: &EvaluateCtx,
+    ) -> Arc<RwLock<Self>> {
+        let (expr, topk_emitter_count) = {
+            let template = template.read();
+            (template.expr(), template.topk_emitter_count)
+        };
+        let Some(id) = expr.expression_id() else {
+            return Arc::clone(template);
+        };
+        let init =
+            || RwLock::new(Self::new_with_topk_emitter_count(expr, topk_emitter_count));
+        match ctx.run_state() {
+            Ok(run_state) => run_state.get_or_insert_with(id, init),
+            Err(_) => Arc::new(init()),
         }
     }
 
@@ -311,7 +339,7 @@ impl TopKDynamicFilters {
         Arc::clone(&self.expr)
     }
 
-    fn mark_topk_emitted(&self) {
+    fn mark_topk_emitted(&self, ctx: &EvaluateCtx) -> Result<()> {
         let previous = self
             .remaining_topk_emitters
             .try_update(
@@ -326,8 +354,9 @@ impl TopKDynamicFilters {
         );
 
         if previous == 1 {
-            self.expr.mark_complete();
+            self.expr.mark_complete(ctx)?;
         }
+        Ok(())
     }
 }
 
@@ -397,7 +426,15 @@ impl TopK {
             common_sort_prefix: Arc::from(common_sort_prefix),
             finished: false,
             filter,
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
+    }
+
+    /// Sets the [`EvaluateCtx`] of the run. The TopK publishes its dynamic
+    /// filter values to the run state of `eval_ctx`.
+    pub fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     /// Insert `batch`, remembering if any of its values are among
@@ -410,8 +447,8 @@ impl TopK {
         let mut selected_rows = None;
 
         // If a filter is provided, update it with the new rows
-        let filter = self.filter.read().expr.current()?;
-        let filtered = filter.evaluate(&batch)?;
+        let filter = self.filter.read().expr.current(&self.eval_ctx)?;
+        let filtered = filter.evaluate(&batch, &self.eval_ctx)?;
         let num_rows = batch.num_rows();
         let array = filtered.into_array(num_rows)?;
         let mut filter = array.as_boolean().clone();
@@ -427,7 +464,7 @@ impl TopK {
             .expr
             .iter()
             .map(|expr| {
-                let value = expr.expr.evaluate(&batch)?;
+                let value = expr.expr.evaluate(&batch, &self.eval_ctx)?;
                 value.into_array(num_rows)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -574,7 +611,7 @@ impl TopK {
         let boundary = self.heap_boundary(boundary_row.row)?;
 
         // Extract scalar values BEFORE acquiring lock to reduce critical section
-        let thresholds = boundary.threshold_values(&self.expr)?;
+        let thresholds = boundary.threshold_values(&self.expr, &self.eval_ctx)?;
 
         // Build the filter expression OUTSIDE any synchronization
         let predicate = Self::build_filter_expression(&self.expr, &thresholds)?;
@@ -600,7 +637,7 @@ impl TopK {
         if let Some(pred) = predicate
             && !pred.eq(&lit(true))
         {
-            filter.expr.update(pred)?;
+            filter.expr.update(&self.eval_ctx, pred)?;
         }
 
         Ok(())
@@ -825,7 +862,7 @@ impl TopK {
         let prefix_columns: Vec<ArrayRef> = self
             .common_sort_prefix
             .iter()
-            .map(|expr| expr.expr.evaluate(&row)?.into_array(1))
+            .map(|expr| expr.expr.evaluate(&row, &self.eval_ctx)?.into_array(1))
             .collect::<Result<_>>()?;
 
         prefix_converter.append(scratch, &prefix_columns)?;
@@ -847,12 +884,13 @@ impl TopK {
             common_sort_prefix: _,
             finished: _,
             filter,
+            eval_ctx,
         } = self;
         let _timer = metrics.baseline.elapsed_compute().timer(); // time updated on drop
 
         // Mark this local TopK as emitted. For shared filters, the final
         // local emitter marks the dynamic filter complete.
-        filter.read().mark_topk_emitted();
+        filter.read().mark_topk_emitted(&eval_ctx)?;
 
         // break into record batches as needed
         let mut batches = vec![];
@@ -1755,6 +1793,7 @@ pub(crate) fn partitioned_topk_output_schema(
 /// the retention rule — differs, so each operator writes its own row loop over
 /// these fields between the two calls.
 struct PartitionedTopKCore<S> {
+    eval_ctx: EvaluateCtx,
     /// The schema `emit` produces: the input's columns, plus the ranking
     /// column when [`Self::emit_ranks`] is set.
     output_schema: SchemaRef,
@@ -1870,6 +1909,7 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
             .empty_rows(batch_size, ESTIMATED_BYTES_PER_ROW * batch_size);
 
         Ok(Self {
+            eval_ctx: EvaluateCtx::planning().clone(),
             emit_ranks: ranked_schema.is_some(),
             output_schema: ranked_schema.unwrap_or_else(|| Arc::clone(schema)),
             metrics: TopKMetrics::new(metrics, partition_id),
@@ -1900,7 +1940,10 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
         let pk_arrays: Vec<ArrayRef> = self
             .partition_exprs
             .iter()
-            .map(|e| e.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.evaluate(batch, &self.eval_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.partition_scratch_rows.clear();
         self.partition_converter
@@ -1909,7 +1952,11 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
         let ob_arrays: Vec<ArrayRef> = self
             .expr
             .iter()
-            .map(|e| e.expr.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.expr
+                    .evaluate(batch, &self.eval_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.scratch_rows.clear();
         self.row_converter
@@ -2030,6 +2077,11 @@ pub(crate) struct PartitionedTopK {
 }
 
 impl PartitionedTopK {
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.core.eval_ctx = eval_ctx;
+        self
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn try_new(
         partition_id: usize,
@@ -2423,6 +2475,11 @@ pub(crate) struct PartitionedTopKRank {
 }
 
 impl PartitionedTopKRank {
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.core.eval_ctx = eval_ctx;
+        self
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn try_new(
         partition_id: usize,
@@ -2765,6 +2822,7 @@ impl DenseRankPartitionState {
 ///     row count is added to the `row_replacements` metric.
 ///   - `ob_key >= max` → drop the whole run; no map mutation.
 pub(crate) struct PartitionedTopKDenseRank {
+    eval_ctx: EvaluateCtx,
     metrics: TopKMetrics,
     reservation: MemoryReservation,
     /// ORDER BY expressions (excludes PARTITION BY).
@@ -2813,6 +2871,11 @@ pub(crate) struct PartitionedTopKDenseRank {
 }
 
 impl PartitionedTopKDenseRank {
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     /// `ranked_schema` is as for [`PartitionedTopKCore::try_new`].
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn try_new(
@@ -2842,6 +2905,7 @@ impl PartitionedTopKDenseRank {
             .empty_rows(batch_size, ESTIMATED_BYTES_PER_ROW * batch_size);
 
         Ok(Self {
+            eval_ctx: EvaluateCtx::planning().clone(),
             emit_ranks: ranked_schema.is_some(),
             output_schema: ranked_schema.unwrap_or_else(|| Arc::clone(schema)),
             metrics: TopKMetrics::new(metrics, partition_id),
@@ -2886,7 +2950,10 @@ impl PartitionedTopKDenseRank {
         let pk_arrays: Vec<ArrayRef> = self
             .partition_exprs
             .iter()
-            .map(|e| e.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.evaluate(batch, &self.eval_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.partition_scratch_rows.clear();
         self.partition_converter
@@ -2914,7 +2981,11 @@ impl PartitionedTopKDenseRank {
         let ob_arrays: Vec<ArrayRef> = self
             .expr
             .iter()
-            .map(|e| e.expr.evaluate(batch).and_then(|v| v.into_array(num_rows)))
+            .map(|e| {
+                e.expr
+                    .evaluate(batch, &self.eval_ctx)
+                    .and_then(|v| v.into_array(num_rows))
+            })
             .collect::<Result<_>>()?;
         self.scratch_rows.clear();
         self.row_converter
@@ -3069,6 +3140,7 @@ impl PartitionedTopKDenseRank {
             store,
             k: _,
             batch_size,
+            eval_ctx: _,
         } = self;
         let _timer = metrics.baseline.elapsed_compute().timer();
 
@@ -3206,6 +3278,15 @@ impl PartitionedTopKDenseRank {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion_physical_expr_common::evaluate_ctx::RunState;
+    use std::sync::LazyLock;
+
+    static TEST_CTX: LazyLock<EvaluateCtx> =
+        LazyLock::new(|| EvaluateCtx::for_run(Arc::new(RunState::new())));
+
+    fn test_ctx() -> EvaluateCtx {
+        TEST_CTX.clone()
+    }
     use crate::metrics::MetricValue;
     use crate::spill::get_record_batch_memory_size;
     use arrow::array::{
@@ -3274,7 +3355,7 @@ mod tests {
     ) -> Arc<RwLock<TopKDynamicFilters>> {
         Arc::new(RwLock::new(
             TopKDynamicFilters::new_with_topk_emitter_count(
-                Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true))),
+                Arc::new(DynamicFilterPhysicalExpr::new(vec![])),
                 topk_emitter_count,
             ),
         ))
@@ -3315,6 +3396,7 @@ mod tests {
             &ExecutionPlanMetricsSet::new(),
             filter,
         )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))
     }
 
     #[test]
@@ -3336,6 +3418,7 @@ mod tests {
                 &ExecutionPlanMetricsSet::new(),
                 make_topk_filter(),
             )
+            .map(|topk| topk.with_evaluate_ctx(test_ctx()))
         };
         let without_prefix = make_topk(vec![])?;
         let with_prefix = make_topk(vec![sort_expr.clone()])?;
@@ -3390,7 +3473,8 @@ mod tests {
             Arc::new(RuntimeEnv::default()),
             &metrics,
             make_topk_filter(),
-        )?;
+        )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))?;
 
         topk.insert_batch(make_ab_batch(
             Arc::clone(&schema),
@@ -3522,7 +3606,7 @@ mod tests {
         // Keep the dynamic filter permissive so the second batch reaches
         // `find_new_topk_items`; all of its rows are worse than the heap max,
         // so this specifically exercises the `replacements == 0` path.
-        filter.read().expr().update(lit(true))?;
+        filter.read().expr().update(&test_ctx(), lit(true))?;
         topk.insert_batch(make_ab_batch(
             Arc::clone(&schema),
             &[Some(3), Some(3)],
@@ -3611,6 +3695,7 @@ mod tests {
             metrics,
             make_topk_filter(),
         )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))
     }
 
     fn heap_snapshot(topk: &TopK) -> Vec<(Vec<u8>, u32, usize)> {
@@ -3640,9 +3725,9 @@ mod tests {
             &[3.0, 4.0, 5.0],
         )?;
         // The heap is full, so the threshold must now reject every row.
-        let threshold = topk.filter.read().expr.current()?;
+        let threshold = topk.filter.read().expr.current(&test_ctx())?;
         let passing = threshold
-            .evaluate(&rejected)?
+            .evaluate(&rejected, &test_ctx())?
             .into_array(rejected.num_rows())?;
         assert!(!passing.as_boolean().has_true());
 
@@ -3878,14 +3963,15 @@ mod tests {
             Arc::new(RuntimeEnv::default()),
             &ExecutionPlanMetricsSet::new(),
             filter,
-        )?;
+        )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))?;
 
         Ok((schema, topk))
     }
 
     #[tokio::test]
     async fn test_topk_marks_filter_complete() -> Result<()> {
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)));
+        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![]));
         let dynamic_filter_clone = Arc::clone(&dynamic_filter);
         let (schema, mut topk) = make_single_column_topk(dynamic_filter)?;
 
@@ -3897,17 +3983,17 @@ mod tests {
 
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            dynamic_filter_clone.wait_complete(),
+            dynamic_filter_clone.wait_complete(&test_ctx()),
         )
         .await
-        .expect("single-emitter TopK should mark the dynamic filter complete");
+        .expect("single-emitter TopK should mark the dynamic filter complete")?;
 
         Ok(())
     }
 
     #[tokio::test]
     async fn test_shared_topk_filter_completes_after_last_emitter() -> Result<()> {
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)));
+        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![]));
         let dynamic_filter_clone = Arc::clone(&dynamic_filter);
         let shared_filter = Arc::new(RwLock::new(
             TopKDynamicFilters::new_with_topk_emitter_count(dynamic_filter, 2),
@@ -3927,7 +4013,7 @@ mod tests {
             Arc::<DynamicFilterPhysicalExpr>::clone(&dynamic_filter_clone);
         assert!(
             matches!(
-                DynamicFilterTracking::classify(&dynamic_filter_expr),
+                DynamicFilterTracking::classify(&dynamic_filter_expr, &test_ctx())?,
                 DynamicFilterTracking::Watching(_)
             ),
             "the shared filter should remain watchable until every TopK emits"
@@ -3940,10 +4026,12 @@ mod tests {
 
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            dynamic_filter_clone.wait_complete(),
+            dynamic_filter_clone.wait_complete(&test_ctx()),
         )
         .await
-        .expect("the final shared TopK emitter should mark the dynamic filter complete");
+        .expect(
+            "the final shared TopK emitter should mark the dynamic filter complete",
+        )?;
 
         Ok(())
     }
@@ -3998,6 +4086,7 @@ mod tests {
             &ExecutionPlanMetricsSet::new(),
             filter,
         )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))
     }
 
     /// Inserts the `c0 = 5` and `c0 = 1` partitions into two TopKs that share
@@ -4151,9 +4240,10 @@ mod tests {
             runtime,
             &metrics,
             Arc::new(RwLock::new(TopKDynamicFilters::new(Arc::new(
-                DynamicFilterPhysicalExpr::new(vec![], lit(true)),
+                DynamicFilterPhysicalExpr::new(vec![]),
             )))),
-        )?;
+        )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))?;
 
         // Insert a large batch (100,000 rows) with values 1..=100_000.
         // Only the smallest 5 values (1..=5) will end up in the heap.
@@ -4245,9 +4335,10 @@ mod tests {
             runtime,
             &metrics,
             Arc::new(RwLock::new(TopKDynamicFilters::new(Arc::new(
-                DynamicFilterPhysicalExpr::new(vec![], lit(true)),
+                DynamicFilterPhysicalExpr::new(vec![]),
             )))),
-        )?;
+        )
+        .map(|topk| topk.with_evaluate_ctx(test_ctx()))?;
 
         // Two small batches; every row from both batches ends up referenced
         // by the heap, so total_rows == num_rows == 10.

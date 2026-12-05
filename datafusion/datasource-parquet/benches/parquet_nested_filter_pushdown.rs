@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -102,9 +103,14 @@ fn scan_with_predicate(
     let file_metrics = ParquetFileMetrics::new(0, &path.display().to_string(), &metrics);
 
     let builder = if pushdown {
-        if let Some(row_filter) =
-            build_row_filter(predicate, file_schema, &metadata, false, &file_metrics)?
-        {
+        if let Some(row_filter) = build_row_filter(
+            predicate,
+            file_schema,
+            &metadata,
+            false,
+            &file_metrics,
+            &EvaluateCtx::for_run(Arc::default()),
+        )? {
             builder.with_row_filter(row_filter)
         } else {
             builder
@@ -137,7 +143,9 @@ fn count_matches(
     expr: &Arc<dyn datafusion_physical_expr::PhysicalExpr>,
     batch: &RecordBatch,
 ) -> datafusion_common::Result<usize> {
-    let values = expr.evaluate(batch)?.into_array(batch.num_rows())?;
+    let values = expr
+        .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
+        .into_array(batch.num_rows())?;
     let bools = values
         .as_any()
         .downcast_ref::<BooleanArray>()

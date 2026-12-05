@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{self, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -60,10 +61,10 @@ impl PhysicalExpr for KeyRangeBitmapPruningExpr {
         Ok(true)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         let rows = batch.num_rows();
-        let min = self.min.evaluate(batch)?.into_array(rows)?;
-        let max = self.max.evaluate(batch)?.into_array(rows)?;
+        let min = self.min.evaluate(batch, ctx)?.into_array(rows)?;
+        let max = self.max.evaluate(batch, ctx)?.into_array(rows)?;
         let matches = self.bitmap.may_contain_ranges(&min, &max);
         Ok(ColumnarValue::Array(Arc::new(matches)))
     }

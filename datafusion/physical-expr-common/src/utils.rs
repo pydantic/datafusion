@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crate::evaluate_ctx::EvaluateCtx;
 use crate::metrics::ExpressionEvaluatorMetrics;
 use crate::physical_expr::PhysicalExpr;
 use crate::tree_node::ExprContext;
@@ -387,8 +388,9 @@ fn scatter_fallback(
 pub fn evaluate_expressions_to_arrays<'a>(
     exprs: impl IntoIterator<Item = &'a Arc<dyn PhysicalExpr>>,
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
-    evaluate_expressions_to_arrays_with_metrics(exprs, batch, None)
+    evaluate_expressions_to_arrays_with_metrics(exprs, batch, ctx, None)
 }
 
 /// Same as [`evaluate_expressions_to_arrays`] but records optional per-expression metrics.
@@ -398,6 +400,7 @@ pub fn evaluate_expressions_to_arrays<'a>(
 pub fn evaluate_expressions_to_arrays_with_metrics<'a>(
     exprs: impl IntoIterator<Item = &'a Arc<dyn PhysicalExpr>>,
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
     metrics: Option<&ExpressionEvaluatorMetrics>,
 ) -> Result<Vec<ArrayRef>> {
     let num_rows = batch.num_rows();
@@ -406,7 +409,7 @@ pub fn evaluate_expressions_to_arrays_with_metrics<'a>(
         .enumerate()
         .map(|(idx, e)| {
             let _timer = metrics.and_then(|m| m.scoped_timer(idx));
-            e.evaluate(batch)
+            e.evaluate(batch, ctx)
                 .and_then(|col| col.into_array_of_size(num_rows))
         })
         .collect::<Result<Vec<ArrayRef>>>()

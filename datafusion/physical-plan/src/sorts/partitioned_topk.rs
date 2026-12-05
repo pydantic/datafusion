@@ -18,6 +18,7 @@
 //! and metrics set across all partitions, and emit only the top-K rows
 //! per partition in sorted order `(partition_keys, order_keys)`.
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::fmt::{self, Formatter};
 use std::sync::Arc;
 
@@ -524,6 +525,7 @@ impl ExecutionPlan for PartitionedTopKExec {
         let batch_size = context.session_config().batch_size();
         let runtime = Arc::clone(&context.runtime_env());
         let metrics_set = self.metrics_set.clone();
+        let eval_ctx = context.evaluate_ctx();
         let output_schema = self.schema();
         let ranked_schema = self
             .ranking_field
@@ -544,6 +546,7 @@ impl ExecutionPlan for PartitionedTopKExec {
                 runtime,
                 metrics_set,
                 ranked_schema,
+                eval_ctx,
             )
             .await
         })
@@ -602,6 +605,7 @@ async fn do_partitioned_topk(
     runtime: Arc<RuntimeEnv>,
     metrics_set: ExecutionPlanMetricsSet,
     ranked_schema: Option<SchemaRef>,
+    eval_ctx: EvaluateCtx,
 ) -> Result<SendableRecordBatchStream> {
     match fn_kind {
         WindowFnKind::RowNumber => {
@@ -616,7 +620,8 @@ async fn do_partitioned_topk(
                 &runtime,
                 &metrics_set,
                 ranked_schema,
-            )?;
+            )?
+            .with_evaluate_ctx(eval_ctx);
             while let Some(batch) = input.next().await {
                 state.insert_batch(&batch?)?;
             }
@@ -635,7 +640,8 @@ async fn do_partitioned_topk(
                 &runtime,
                 &metrics_set,
                 ranked_schema,
-            )?;
+            )?
+            .with_evaluate_ctx(eval_ctx);
             while let Some(batch) = input.next().await {
                 state.insert_batch(&batch?)?;
             }
@@ -654,7 +660,8 @@ async fn do_partitioned_topk(
                 &runtime,
                 &metrics_set,
                 ranked_schema,
-            )?;
+            )?
+            .with_evaluate_ctx(eval_ctx);
             while let Some(batch) = input.next().await {
                 state.insert_batch(&batch?)?;
             }

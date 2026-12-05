@@ -171,7 +171,8 @@ impl SingleHashAggregateStream {
             Arc::clone(&schema),
             Arc::clone(&state_schema),
             batch_size,
-        )?;
+        )?
+        .with_evaluate_ctx(context.evaluate_ctx());
 
         let can_spill = context.runtime_env().disk_manager.tmp_files_enabled();
         let spill_context = if can_spill {

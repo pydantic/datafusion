@@ -4,6 +4,7 @@
 
 //! Fuzz Test for different operators in memory constrained environment
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -456,7 +457,10 @@ async fn run_sort_preserving_merge_peak_memory_with_spilled_input(
             .iter()
             .map(|s| {
                 s.expr
-                    .evaluate(&partition_batches[0][0])?
+                    .evaluate(
+                        &partition_batches[0][0],
+                        &EvaluateCtx::for_run(Arc::default()),
+                    )?
                     .into_array(partition_batches[0][0].num_rows())
             })
             .collect::<Result<Vec<_>>>()?;

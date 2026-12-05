@@ -6,6 +6,7 @@
 //! It will do in-memory sorting if it has enough memory budget
 //! but spills to disk if needed.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt;
 use std::fmt::{Debug, Formatter};
 use std::future::Future;
@@ -248,6 +249,7 @@ impl SortConcurrency {
 ///  in_mem_batches
 /// ```
 struct ExternalSorter {
+    eval_ctx: EvaluateCtx,
     // ========================================================================
     // PROPERTIES:
     // Fields that define the sorter's configuration and remain constant
@@ -366,6 +368,7 @@ impl ExternalSorter {
         .then(RecordBatchMemoryCounter::new);
 
         Ok(Self {
+            eval_ctx: EvaluateCtx::for_run(Arc::default()),
             schema,
             in_mem_batches: vec![],
             in_mem_batches_counter,
@@ -389,6 +392,11 @@ impl ExternalSorter {
 
     /// Share the count of partitions still reading their input with the
     /// other partitions of this sort. It must include this partition.
+    fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     fn with_partitions_reading_input(mut self, reading: Arc<AtomicUsize>) -> Self {
         self.partitions_reading_input = reading;
         self
@@ -459,6 +467,7 @@ impl ExternalSorter {
             // without releasing them back to the pool, so other partitions
             // cannot race to consume the freed memory.
             StreamingMergeBuilder::new()
+                .with_evaluate_ctx(self.eval_ctx.clone())
                 .with_sorted_spill_files(std::mem::take(&mut self.finished_spill_files))
                 .with_spill_manager(self.spill_manager.clone())
                 .with_schema(Arc::clone(&self.schema))
@@ -811,6 +820,7 @@ impl ExternalSorter {
         };
 
         StreamingMergeBuilder::new()
+            .with_evaluate_ctx(self.eval_ctx.clone())
             .with_streams(streams)
             .with_schema(Arc::clone(&self.schema))
             .with_expressions(&self.expr.clone())
@@ -1087,6 +1097,7 @@ impl ExternalSorter {
         }
 
         let expressions = self.expr.clone();
+        let eval_ctx = self.eval_ctx.clone();
         let merge_pool = Arc::clone(&self.merge_pool);
         let elapsed_compute = self.metrics.baseline.elapsed_compute().clone();
         // Set when `merge_run_batch_size` split this run
@@ -1102,7 +1113,9 @@ impl ExternalSorter {
 
             // Sort the batch immediately and get all output batches
             let mut sorted_batches =
-                sort_batch_chunked(&batch, &expressions, batch_size)?;
+                IncrementalSortIterator::new(batch.clone(), expressions, batch_size)
+                    .with_evaluate_ctx(eval_ctx)
+                    .collect::<Result<Vec<_>>>()?;
             // `take` keeps the data buffers of view arrays, so splitting would
             // charge every batch for all of them.
             if split && sorted_batches.len() > 1 {
@@ -1391,10 +1404,11 @@ pub fn sort_batch(
     batch: &RecordBatch,
     expressions: &LexOrdering,
     fetch: Option<usize>,
+    ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
     let sort_columns = expressions
         .iter()
-        .map(|expr| expr.evaluate_to_sort_column(batch))
+        .map(|expr| expr.evaluate_to_sort_column(batch, ctx))
         .collect::<Result<Vec<_>>>()?;
 
     let indices = lexsort_to_indices(&sort_columns, fetch)?;
@@ -1415,8 +1429,11 @@ pub fn sort_batch_chunked(
     batch: &RecordBatch,
     expressions: &LexOrdering,
     batch_size: usize,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<RecordBatch>> {
-    IncrementalSortIterator::new(batch.clone(), expressions.clone(), batch_size).collect()
+    IncrementalSortIterator::new(batch.clone(), expressions.clone(), batch_size)
+        .with_evaluate_ctx(ctx.clone())
+        .collect()
 }
 
 /// Sort execution plan.
@@ -1527,10 +1544,7 @@ impl SortExec {
             .iter()
             .map(|sort_expr| Arc::clone(&sort_expr.expr))
             .collect::<Vec<_>>();
-        self.create_filter_with_expr(Arc::new(DynamicFilterPhysicalExpr::new(
-            children,
-            lit(true),
-        )))
+        self.create_filter_with_expr(Arc::new(DynamicFilterPhysicalExpr::new(children)))
     }
 
     fn create_filter_with_expr(
@@ -1750,10 +1764,10 @@ impl DisplayAs for SortExec {
                             self.expr
                         )?;
                         if let Some(filter) = &self.filter
-                            && let Ok(current) = filter.read().expr().current()
-                            && !current.eq(&lit(true))
+                            && let Ok(Some(value)) = filter.read().expr().last_published()
+                            && !value.eq(&lit(true))
                         {
-                            write!(f, ", filter=[{current}]")?;
+                            write!(f, ", filter=[{value}]")?;
                         }
                         if !self.common_sort_prefix.is_empty() {
                             write!(f, ", sort_prefix=[")?;
@@ -1901,8 +1915,7 @@ impl ExecutionPlan for SortExec {
             .clone();
         // Our dynamic filter, execution metrics, sort concurrency and count of
         // partitions reading input are the state we need to reset.
-        if let Some(filter) = &new_sort.filter {
-            filter.read().expr().reset();
+        if new_sort.filter.is_some() {
             new_sort.filter = Some(new_sort.create_filter());
         }
         new_sort.metrics_set = ExecutionPlanMetricsSet::new();
@@ -1959,8 +1972,12 @@ impl ExecutionPlan for SortExec {
                     context.session_config().batch_size(),
                     context.runtime_env(),
                     &self.metrics_set,
-                    Arc::clone(&unwrap_or_internal_err!(filter)),
-                )?;
+                    TopKDynamicFilters::for_run(
+                        &unwrap_or_internal_err!(filter),
+                        &context.evaluate_ctx(),
+                    ),
+                )?
+                .with_evaluate_ctx(context.evaluate_ctx());
                 Ok(Box::pin(RecordBatchStreamAdapter::new(
                     self.schema(),
                     futures::stream::once(async move {
@@ -1989,6 +2006,7 @@ impl ExecutionPlan for SortExec {
                     &self.metrics_set,
                     context.runtime_env(),
                 )?
+                .with_evaluate_ctx(context.evaluate_ctx())
                 .with_partitions_reading_input(Arc::clone(
                     self.partitions_reading_input.get_or_init(|| {
                         Arc::new(AtomicUsize::new(
@@ -3886,7 +3904,13 @@ mod tests {
         }]
         .into();
 
-        let result = sort_batch(&batch, &expressions, None).unwrap();
+        let result = sort_batch(
+            &batch,
+            &expressions,
+            None,
+            &EvaluateCtx::for_run(Arc::default()),
+        )
+        .unwrap();
         assert_eq!(result.num_rows(), 1);
     }
 
@@ -4288,7 +4312,12 @@ mod tests {
         // assert output
         {
             let input_batches_concat = concat_batches(&schema, &batches)?;
-            let sorted_input_batch = sort_batch(&input_batches_concat, &ordering, None)?;
+            let sorted_input_batch = sort_batch(
+                &input_batches_concat,
+                &ordering,
+                None,
+                &EvaluateCtx::for_run(Arc::default()),
+            )?;
 
             let sorted_batches_concat = concat_batches(&schema, &sorted_batches)?;
 
@@ -4316,7 +4345,12 @@ mod tests {
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
         // Sort with batch_size = 250
-        let result_batches = sort_batch_chunked(&batch, &expressions, 250)?;
+        let result_batches = sort_batch_chunked(
+            &batch,
+            &expressions,
+            250,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?;
 
         // Verify 4 batches are returned
         assert_eq!(result_batches.len(), 4);
@@ -4369,7 +4403,12 @@ mod tests {
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
         // Sort with batch_size = 100
-        let result_batches = sort_batch_chunked(&batch, &expressions, 100)?;
+        let result_batches = sort_batch_chunked(
+            &batch,
+            &expressions,
+            100,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?;
 
         // Should return exactly 1 batch
         assert_eq!(result_batches.len(), 1);
@@ -4401,7 +4440,12 @@ mod tests {
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
         // Sort with batch_size = 100
-        let result_batches = sort_batch_chunked(&batch, &expressions, 100)?;
+        let result_batches = sort_batch_chunked(
+            &batch,
+            &expressions,
+            100,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?;
 
         // Should return exactly 10 batches of 100 rows each
         assert_eq!(result_batches.len(), 10);
@@ -4428,7 +4472,12 @@ mod tests {
         let expressions: LexOrdering =
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
-        let result_batches = sort_batch_chunked(&batch, &expressions, 100)?;
+        let result_batches = sort_batch_chunked(
+            &batch,
+            &expressions,
+            100,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?;
 
         // Empty input produces no output batches (0 chunks)
         assert_eq!(result_batches.len(), 0);
@@ -4482,10 +4531,9 @@ mod tests {
             .expect("DynamicFilterPhysicalExpr always has an expression_id");
 
         // set_dynamic_filter replaces it with a new TopKDynamicFilters.
-        let new_df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("a", 0)) as _],
-            lit(true),
-        ));
+        let new_df = Arc::new(DynamicFilterPhysicalExpr::new(vec![
+            Arc::new(Column::new("a", 0)) as _,
+        ]));
         let new_id = new_df
             .expression_id()
             .expect("DynamicFilterPhysicalExpr always has an expression_id");
@@ -4510,12 +4558,19 @@ mod tests {
         Ok(())
     }
 
-    fn assert_filter_still_waiting(filter: &Arc<DynamicFilterPhysicalExpr>) {
+    fn assert_filter_still_waiting(
+        filter: &Arc<DynamicFilterPhysicalExpr>,
+        task_ctx: &TaskContext,
+    ) {
         let dynamic_filter_expr: Arc<dyn PhysicalExpr> =
             Arc::<DynamicFilterPhysicalExpr>::clone(filter);
         assert!(
             matches!(
-                DynamicFilterTracking::classify(&dynamic_filter_expr),
+                DynamicFilterTracking::classify(
+                    &dynamic_filter_expr,
+                    &task_ctx.evaluate_ctx()
+                )
+                .unwrap(),
                 DynamicFilterTracking::Watching(_)
             ),
             "the shared filter should remain watchable until every partition emits"
@@ -4563,15 +4618,15 @@ mod tests {
         let task_ctx = Arc::new(TaskContext::default());
 
         emit_sort_partition(&sort, 0, Arc::clone(&task_ctx)).await?;
-        assert_filter_still_waiting(&dynamic_filter);
+        assert_filter_still_waiting(&dynamic_filter, &task_ctx);
 
-        emit_sort_partition(&sort, 1, task_ctx).await?;
+        emit_sort_partition(&sort, 1, Arc::clone(&task_ctx)).await?;
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            dynamic_filter.wait_complete(),
+            dynamic_filter.wait_complete(&task_ctx.evaluate_ctx()),
         )
         .await
-        .expect("the final preserved SortExec partition should complete the filter");
+        .expect("the final preserved SortExec partition should complete the filter")?;
 
         Ok(())
     }
@@ -4590,10 +4645,9 @@ mod tests {
             )?],
         ];
         let input = TestMemoryExec::try_new_exec(&partitions, Arc::clone(&schema), None)?;
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("a", 0))],
-            lit(true),
-        ));
+        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::new(
+            Column::new("a", 0),
+        )]));
         let dynamic_filter_id = dynamic_filter
             .expression_id()
             .expect("DynamicFilterPhysicalExpr always has an expression_id");
@@ -4617,15 +4671,15 @@ mod tests {
         let task_ctx = Arc::new(TaskContext::default());
 
         emit_sort_partition(&sort, 0, Arc::clone(&task_ctx)).await?;
-        assert_filter_still_waiting(&dynamic_filter);
+        assert_filter_still_waiting(&dynamic_filter, &task_ctx);
 
-        emit_sort_partition(&sort, 1, task_ctx).await?;
+        emit_sort_partition(&sort, 1, Arc::clone(&task_ctx)).await?;
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            dynamic_filter.wait_complete(),
+            dynamic_filter.wait_complete(&task_ctx.evaluate_ctx()),
         )
         .await
-        .expect("the final preserved SortExec partition should complete the filter");
+        .expect("the final preserved SortExec partition should complete the filter")?;
 
         Ok(())
     }
@@ -4646,10 +4700,10 @@ mod tests {
         .with_fetch(Some(10));
 
         // Column index 99 is out of bounds for the input schema.
-        let df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("bad", 99)) as _],
-            lit(true),
-        ));
+        let df =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![
+                Arc::new(Column::new("bad", 99)) as _,
+            ]));
         assert!(sort.set_dynamic_filter(df).is_err());
         Ok(())
     }
@@ -5031,7 +5085,7 @@ mod tests {
     /// time. After the plan has run once, `reset_state` must clear that
     /// filter's bounds, or running the reset plan again can return too few rows.
     #[tokio::test]
-    async fn test_topk_reset_state_clears_pushed_down_filter() -> Result<()> {
+    async fn test_topk_filter_value_is_per_run() -> Result<()> {
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
         let batch = RecordBatch::try_new(
             Arc::clone(&schema),
@@ -5051,11 +5105,15 @@ mod tests {
         assert_eq!(pushed_down.len(), 1);
         let pushed_down = Arc::clone(&pushed_down[0]);
 
-        collect(Arc::clone(&sort), Arc::new(TaskContext::default())).await?;
-        assert_snapshot!(pushed_down.to_string(), @"DynamicFilter [ a@0 IS NULL OR a@0 < 1 ]");
+        let run_1 = Arc::new(TaskContext::default());
+        collect(Arc::clone(&sort), Arc::clone(&run_1)).await?;
+        let value_1 = pushed_down.snapshot(&run_1.evaluate_ctx())?.unwrap();
+        assert_snapshot!(value_1.to_string(), @"a@0 IS NULL OR a@0 < 1");
 
-        let _reset = Arc::clone(&sort).reset_state()?;
-        assert_snapshot!(pushed_down.to_string(), @"DynamicFilter [ true ]");
+        // Another run of the same plan starts without a value.
+        let run_2 = TaskContext::default().evaluate_ctx();
+        let value_2 = pushed_down.snapshot(&run_2)?.unwrap();
+        assert_snapshot!(value_2.to_string(), @"true");
 
         Ok(())
     }

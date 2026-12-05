@@ -24,6 +24,7 @@ use datafusion::physical_plan::{
 use datafusion::prelude::SessionContext;
 use datafusion::scalar::ScalarValue;
 use datafusion_common::Result;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_proto::physical_plan::{
     AsExecutionPlan, DefaultPhysicalExtensionCodec, DefaultPhysicalProtoConverter,
     PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
@@ -647,7 +648,8 @@ fn roundtrip_binary_expr_overflow() -> Result<()> {
                 physical_plan_from_bytes(&bytes, &SessionContext::new().task_ctx())?;
             let decoded = decoded.downcast_ref::<ProjectionExec>().unwrap();
             for expression in [&expr, &decoded.expr()[0].expr] {
-                let result = expression.evaluate(&batch);
+                let result =
+                    expression.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
                 if inner_checked {
                     assert!(result.unwrap_err().to_string().contains("overflow"));
                 } else {
@@ -689,7 +691,7 @@ fn roundtrip_binary_expr_overflow_legacy() -> Result<()> {
         let proto: protobuf::PhysicalExprNode =
             serde_json::from_value(json.clone()).unwrap();
         let decoded = converter.proto_to_physical_expr(&proto, &schema, &decode_ctx)?;
-        let result = decoded.evaluate(&batch);
+        let result = decoded.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
         if checked {
             assert!(result.unwrap_err().to_string().contains("overflow"));
         } else {
@@ -735,7 +737,7 @@ fn roundtrip_binary_expr_overflow_json() -> Result<()> {
     let batch = RecordBatch::new_empty(Arc::new(schema));
     assert!(
         decoded
-            .evaluate(&batch)
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap_err()
             .to_string()
             .contains("overflow")

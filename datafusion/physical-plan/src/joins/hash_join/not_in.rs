@@ -38,6 +38,7 @@ use datafusion_common::{
 };
 use datafusion_execution::memory_pool::MemoryReservation;
 use datafusion_expr::{ColumnarValue, Operator};
+use datafusion_physical_expr::EvaluateCtx;
 use datafusion_physical_expr_common::datum::apply_cmp;
 
 use crate::joins::PartitionMode;
@@ -447,6 +448,7 @@ impl NotInProbe {
         filter: Option<&JoinFilter>,
         random_state: &RandomState,
         batch_size: usize,
+        ctx: &EvaluateCtx,
     ) -> Result<bool> {
         let Some(not_in) = left_data.not_in() else {
             return Ok(false);
@@ -490,6 +492,7 @@ impl NotInProbe {
                         batch_size,
                         &mut self.hashes,
                         &mut self.lookup,
+                        ctx,
                     )?;
                 }
                 Ok(false)
@@ -528,6 +531,7 @@ impl NotInProbe {
                         batch_size,
                         &mut self.hashes,
                         &mut self.lookup,
+                        ctx,
                     )?;
                     let unknown = unknown.into_inner().finish();
                     self.unknown_probe_rows =
@@ -837,6 +841,7 @@ fn mark_null_candidates_for_probe_batch(
     batch_size: usize,
     hashes_buffer: &mut Vec<u64>,
     lookup: &mut LookupBuffers,
+    ctx: &EvaluateCtx,
 ) -> Result<()> {
     let probe_null_value_mask = null_value_key_mask(&probe_values[..num_value_keys]);
     if null_value_build_rows.is_none() && probe_null_value_mask.is_none() {
@@ -878,6 +883,7 @@ fn mark_null_candidates_for_probe_batch(
                 JoinSide::Left,
                 None,
                 join_type,
+                ctx,
             )?,
             None => (build_indices, probe_indices),
         };

@@ -28,6 +28,7 @@ use datafusion_expr::ColumnarValue;
 use datafusion_expr_common::interval_arithmetic::NullableInterval;
 use datafusion_expr_common::operator::Operator;
 use datafusion_expr_common::placement::ExpressionPlacement;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use indexmap::{IndexMap, IndexSet};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -427,7 +428,11 @@ struct ProjectedCaseBody {
 impl ProjectedCaseBody {
     /// Returns the batch to evaluate the derived body against, when doing so can avoid
     /// filtering unused input columns.
-    fn project_batch(&self, batch: &RecordBatch) -> Result<Option<RecordBatch>> {
+    fn project_batch(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<Option<RecordBatch>> {
         if !self.supports_projection {
             return Ok(None);
         }
@@ -453,7 +458,7 @@ impl ProjectedCaseBody {
             columns.push(Arc::clone(batch.column(index)));
         }
         for expr in &self.precomputed {
-            let column = expr.evaluate(batch)?.into_array(batch.num_rows())?;
+            let column = expr.evaluate(batch, ctx)?.into_array(batch.num_rows())?;
             // The array may not match the plan-time field exactly (nested nullability or
             // metadata); only the expressions in the body read this schema.
             let field = expr.return_field(&schema)?;
@@ -1089,6 +1094,7 @@ impl CaseBody {
         &self,
         batch: &RecordBatch,
         return_type: &DataType,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let mut result_builder = ResultBuilder::new(return_type, batch.num_rows());
 
@@ -1103,7 +1109,7 @@ impl CaseBody {
             .expr
             .as_ref()
             .unwrap()
-            .evaluate(batch)?
+            .evaluate(batch, ctx)?
             .into_array(batch.num_rows())?;
 
         // Fill in a result value already for rows where the base expression value is null
@@ -1125,7 +1131,7 @@ impl CaseBody {
 
                 if base_all_null {
                     // All base values were null, so no need to filter
-                    let nulls_value = expr.evaluate(&remainder_batch)?;
+                    let nulls_value = expr.evaluate(&remainder_batch, ctx)?;
                     result_builder.add_branch_result(&remainder_rows, nulls_value)?;
                 } else {
                     // Filter out the null rows and evaluate the else expression for those
@@ -1133,7 +1139,7 @@ impl CaseBody {
                     let nulls_batch =
                         filter_record_batch(&remainder_batch, &nulls_filter)?;
                     let nulls_rows = filter_array(&remainder_rows, &nulls_filter)?;
-                    let nulls_value = expr.evaluate(&nulls_batch)?;
+                    let nulls_value = expr.evaluate(&nulls_batch, ctx)?;
                     result_builder.add_branch_result(&nulls_rows, nulls_value)?;
                 }
             }
@@ -1159,7 +1165,7 @@ impl CaseBody {
             // Evaluate the 'when' predicate for the remainder batch
             // This results in a boolean array with the same length as the remaining number of rows
             let when_expr = &self.when_then_expr[i].0;
-            let when_value = match when_expr.evaluate(&remainder_batch)? {
+            let when_value = match when_expr.evaluate(&remainder_batch, ctx)? {
                 ColumnarValue::Array(a) => {
                     compare_with_eq(&a, &base_values, base_value_is_nested)
                 }
@@ -1178,7 +1184,7 @@ impl CaseBody {
             // If the 'when' predicate matched all remaining rows, there is no need to filter
             if when_value.null_count() == 0 && !when_value.has_false() {
                 let then_expression = &self.when_then_expr[i].1;
-                let then_value = then_expression.evaluate(&remainder_batch)?;
+                let then_value = then_expression.evaluate(&remainder_batch, ctx)?;
                 result_builder.add_branch_result(&remainder_rows, then_value)?;
                 return result_builder.finish();
             }
@@ -1193,7 +1199,7 @@ impl CaseBody {
             let then_rows = filter_array(&remainder_rows, &then_filter)?;
 
             let then_expression = &self.when_then_expr[i].1;
-            let then_value = then_expression.evaluate(&then_batch)?;
+            let then_value = then_expression.evaluate(&then_batch, ctx)?;
             result_builder.add_branch_result(&then_rows, then_value)?;
 
             // If this is the last 'when' branch and there is no 'else' expression, there's no
@@ -1223,7 +1229,7 @@ impl CaseBody {
         if let Some(e) = &self.else_expr {
             // keep `else_expr`'s data type and return type consistent
             let expr = try_cast(Arc::clone(e), &batch.schema(), return_type.clone())?;
-            let else_value = expr.evaluate(&remainder_batch)?;
+            let else_value = expr.evaluate(&remainder_batch, ctx)?;
             result_builder.add_branch_result(&remainder_rows, else_value)?;
         }
 
@@ -1235,6 +1241,7 @@ impl CaseBody {
         &self,
         batch: &RecordBatch,
         return_type: &DataType,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let mut result_builder = ResultBuilder::new(return_type, batch.num_rows());
 
@@ -1249,7 +1256,7 @@ impl CaseBody {
             // This results in a boolean array with the same length as the remaining number of rows
             let when_predicate = &self.when_then_expr[i].0;
             let when_value = when_predicate
-                .evaluate(&remainder_batch)?
+                .evaluate(&remainder_batch, ctx)?
                 .into_array(remainder_batch.num_rows())?;
             let when_value = as_boolean_array(&when_value).map_err(|_| {
                 internal_datafusion_err!("WHEN expression did not return a BooleanArray")
@@ -1265,7 +1272,7 @@ impl CaseBody {
             // If the 'when' predicate matched all remaining rows, there is no need to filter
             if when_value.null_count() == 0 && !when_value.has_false() {
                 let then_expression = &self.when_then_expr[i].1;
-                let then_value = then_expression.evaluate(&remainder_batch)?;
+                let then_value = then_expression.evaluate(&remainder_batch, ctx)?;
                 result_builder.add_branch_result(&remainder_rows, then_value)?;
                 return result_builder.finish();
             }
@@ -1280,7 +1287,7 @@ impl CaseBody {
             let then_rows = filter_array(&remainder_rows, &then_filter)?;
 
             let then_expression = &self.when_then_expr[i].1;
-            let then_value = then_expression.evaluate(&then_batch)?;
+            let then_value = then_expression.evaluate(&then_batch, ctx)?;
             result_builder.add_branch_result(&then_rows, then_value)?;
 
             // If this is the last 'when' branch and there is no 'else' expression, there's no
@@ -1309,7 +1316,7 @@ impl CaseBody {
         if let Some(e) = &self.else_expr {
             // keep `else_expr`'s data type and return type consistent
             let expr = try_cast(Arc::clone(e), &batch.schema(), return_type.clone())?;
-            let else_value = expr.evaluate(&remainder_batch)?;
+            let else_value = expr.evaluate(&remainder_batch, ctx)?;
             result_builder.add_branch_result(&remainder_rows, else_value)?;
         }
 
@@ -1321,6 +1328,7 @@ impl CaseBody {
         &self,
         batch: &RecordBatch,
         when_value: &BooleanArray,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let when_value = match when_value.null_count() {
             0 => Cow::Borrowed(when_value),
@@ -1335,7 +1343,7 @@ impl CaseBody {
 
         let when_filter = create_filter(&when_value, optimize_filter);
         let then_batch = filter_record_batch(batch, &when_filter)?;
-        let then_value = self.when_then_expr[0].1.evaluate(&then_batch)?;
+        let then_value = self.when_then_expr[0].1.evaluate(&then_batch, ctx)?;
 
         match &self.else_expr {
             None => {
@@ -1353,7 +1361,7 @@ impl CaseBody {
                     try_cast(Arc::clone(else_expr), &batch.schema(), return_type.clone())
                         .unwrap_or_else(|_| Arc::clone(else_expr));
 
-                let else_value = else_expr.evaluate(&else_batch)?;
+                let else_value = else_expr.evaluate(&else_batch, ctx)?;
 
                 Ok(ColumnarValue::Array(match (then_value, else_value) {
                     (ColumnarValue::Array(t), ColumnarValue::Array(e)) => {
@@ -1386,14 +1394,15 @@ impl CaseExpr {
         &self,
         batch: &RecordBatch,
         projected: &ProjectedCaseBody,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let return_type = self.data_type(&batch.schema())?;
-        if let Some(projected_batch) = projected.project_batch(batch)? {
+        if let Some(projected_batch) = projected.project_batch(batch, ctx)? {
             projected
                 .body
-                .case_when_with_expr(&projected_batch, &return_type)
+                .case_when_with_expr(&projected_batch, &return_type, ctx)
         } else {
-            self.body.case_when_with_expr(batch, &return_type)
+            self.body.case_when_with_expr(batch, &return_type, ctx)
         }
     }
 
@@ -1408,14 +1417,15 @@ impl CaseExpr {
         &self,
         batch: &RecordBatch,
         projected: &ProjectedCaseBody,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let return_type = self.data_type(&batch.schema())?;
-        if let Some(projected_batch) = projected.project_batch(batch)? {
+        if let Some(projected_batch) = projected.project_batch(batch, ctx)? {
             projected
                 .body
-                .case_when_no_expr(&projected_batch, &return_type)
+                .case_when_no_expr(&projected_batch, &return_type, ctx)
         } else {
-            self.body.case_when_no_expr(batch, &return_type)
+            self.body.case_when_no_expr(batch, &return_type, ctx)
         }
     }
 
@@ -1428,14 +1438,18 @@ impl CaseExpr {
     /// Note that this function is only safe to use for "then" expressions
     /// that are infallible because the expression will be evaluated for all
     /// rows in the input batch.
-    fn case_column_or_null(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn case_column_or_null(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let when_expr = &self.body.when_then_expr[0].0;
         let then_expr = &self.body.when_then_expr[0].1;
 
-        match when_expr.evaluate(batch)? {
+        match when_expr.evaluate(batch, ctx)? {
             // WHEN true --> column
             ColumnarValue::Scalar(ScalarValue::Boolean(Some(true))) => {
-                then_expr.evaluate(batch)
+                then_expr.evaluate(batch, ctx)
             }
             // WHEN [false | null] --> NULL
             ColumnarValue::Scalar(_) => {
@@ -1454,7 +1468,7 @@ impl CaseExpr {
                     0 => not(bit_mask)?,
                     _ => not(&prep_null_mask_filter(bit_mask))?,
                 };
-                match then_expr.evaluate(batch)? {
+                match then_expr.evaluate(batch, ctx)? {
                     ColumnarValue::Array(array) => {
                         Ok(ColumnarValue::Array(nullif(&array, &bit_mask)?))
                     }
@@ -1466,11 +1480,15 @@ impl CaseExpr {
         }
     }
 
-    fn scalar_or_scalar(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn scalar_or_scalar(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         let return_type = self.data_type(&batch.schema())?;
 
         // evaluate when expression
-        let when_value = self.body.when_then_expr[0].0.evaluate(batch)?;
+        let when_value = self.body.when_then_expr[0].0.evaluate(batch, ctx)?;
         let when_value = when_value.into_array(batch.num_rows())?;
         let when_value = as_boolean_array(&when_value).map_err(|_| {
             internal_datafusion_err!("WHEN expression did not return a BooleanArray")
@@ -1483,7 +1501,7 @@ impl CaseExpr {
         };
 
         // evaluate then_value
-        let then_value = self.body.when_then_expr[0].1.evaluate(batch)?;
+        let then_value = self.body.when_then_expr[0].1.evaluate(batch, ctx)?;
         let then_value = Scalar::new(then_value.into_array(1)?);
 
         let Some(e) = &self.body.else_expr else {
@@ -1491,7 +1509,7 @@ impl CaseExpr {
         };
         // keep `else_expr`'s data type and return type consistent
         let expr = try_cast(Arc::clone(e), &batch.schema(), return_type)?;
-        let else_ = Scalar::new(expr.evaluate(batch)?.into_array(1)?);
+        let else_ = Scalar::new(expr.evaluate(batch, ctx)?.into_array(1)?);
         Ok(ColumnarValue::Array(zip(&when_value, &then_value, &else_)?))
     }
 
@@ -1499,9 +1517,10 @@ impl CaseExpr {
         &self,
         batch: &RecordBatch,
         projected: &ProjectedCaseBody,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         // evaluate when condition on batch
-        let when_value = self.body.when_then_expr[0].0.evaluate(batch)?;
+        let when_value = self.body.when_then_expr[0].0.evaluate(batch, ctx)?;
         // `num_rows == 1` is intentional to avoid expanding scalars.
         // If the `when_value` is effectively a scalar, the 'all true' and 'all false' checks
         // below will avoid incorrectly using the scalar as a merge/zip mask.
@@ -1515,12 +1534,12 @@ impl CaseExpr {
 
         if when_value.null_count() == 0 && !when_value.has_false() {
             // All input rows are true, just call the 'then' expression
-            self.body.when_then_expr[0].1.evaluate(batch)
+            self.body.when_then_expr[0].1.evaluate(batch, ctx)
         } else if !when_value.has_true() {
             // All input rows are false/null, just call the 'else' expression
             match &self.body.else_expr {
                 Some(else_expr) if !is_null_literal(else_expr) => {
-                    else_expr.evaluate(batch)
+                    else_expr.evaluate(batch, ctx)
                 }
                 _ => {
                     let return_type = self.data_type(&batch.schema())?;
@@ -1529,13 +1548,15 @@ impl CaseExpr {
                     )?))
                 }
             }
-        } else if let Some(projected_batch) = projected.project_batch(batch)? {
+        } else if let Some(projected_batch) = projected.project_batch(batch, ctx)? {
             // The case expressions do not use all the columns of the input batch.
             // Project first to reduce time spent filtering.
-            projected.body.expr_or_expr(&projected_batch, when_value)
+            projected
+                .body
+                .expr_or_expr(&projected_batch, when_value, ctx)
         } else {
             // All columns are used in the case expressions, so there is no need to project.
-            self.body.expr_or_expr(batch, when_value)
+            self.body.expr_or_expr(batch, when_value, ctx)
         }
     }
 
@@ -1543,9 +1564,10 @@ impl CaseExpr {
         &self,
         batch: &RecordBatch,
         lookup_table: &LiteralLookupTable,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let expr = self.body.expr.as_ref().unwrap();
-        let evaluated_expression = expr.evaluate(batch)?;
+        let evaluated_expression = expr.evaluate(batch, ctx)?;
 
         let is_scalar = matches!(evaluated_expression, ColumnarValue::Scalar(_));
         let evaluated_expression = evaluated_expression.to_array(1)?;
@@ -1585,7 +1607,7 @@ impl PhysicalExpr for CaseExpr {
         ))
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         match &self.eval_method {
             EvalMethod::WithExpression(p) => {
                 // this use case evaluates "expr" and then compares the values with the "when"
@@ -1593,23 +1615,28 @@ impl PhysicalExpr for CaseExpr {
                 self.case_when_with_expr(
                     batch,
                     p.project(&self.body, batch.schema_ref())?,
+                    ctx,
                 )
             }
             EvalMethod::NoExpression(p) => {
                 // The "when" conditions all evaluate to boolean in this use case and can be
                 // arbitrary expressions
-                self.case_when_no_expr(batch, p.project(&self.body, batch.schema_ref())?)
+                self.case_when_no_expr(
+                    batch,
+                    p.project(&self.body, batch.schema_ref())?,
+                    ctx,
+                )
             }
             EvalMethod::InfallibleExprOrNull => {
                 // Specialization for CASE WHEN expr THEN column [ELSE NULL] END
-                self.case_column_or_null(batch)
+                self.case_column_or_null(batch, ctx)
             }
-            EvalMethod::ScalarOrScalar => self.scalar_or_scalar(batch),
+            EvalMethod::ScalarOrScalar => self.scalar_or_scalar(batch, ctx),
             EvalMethod::ExpressionOrExpression(p) => {
-                self.expr_or_expr(batch, p.project(&self.body, batch.schema_ref())?)
+                self.expr_or_expr(batch, p.project(&self.body, batch.schema_ref())?, ctx)
             }
             EvalMethod::WithExprScalarLookupTable(lookup_table) => {
-                self.with_lookup_table(batch, lookup_table)
+                self.with_lookup_table(batch, lookup_table, ctx)
             }
         }
     }
@@ -1797,7 +1824,7 @@ fn evaluate_predicate(predicate: &Arc<dyn PhysicalExpr>) -> Result<NullableInter
     )?;
 
     // Evaluate the predicate and interpret the result as a boolean
-    let result = match predicate.evaluate(&batch) {
+    let result = match predicate.evaluate(&batch, EvaluateCtx::planning()) {
         Err(_) => {
             if let Some(expr) = predicate.downcast_ref::<BinaryExpr>()
                 && matches!(expr.op(), Operator::And | Operator::Or)
@@ -1912,8 +1939,12 @@ mod tests {
             self.inner.nullable(input_schema)
         }
 
-        fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-            self.inner.evaluate(batch)
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+            ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
+            self.inner.evaluate(batch, ctx)
         }
 
         fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
@@ -1951,7 +1982,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -1990,7 +2021,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2030,7 +2061,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2070,7 +2101,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2109,7 +2140,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2140,7 +2171,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2175,7 +2206,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -2216,7 +2247,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2252,7 +2283,9 @@ mod tests {
             schema.as_ref(),
         )?;
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(123), None, None, Some(456)]);
 
@@ -2279,7 +2312,9 @@ mod tests {
             method => panic!("expected WithExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(1), Some(20), Some(30), Some(40)]);
 
@@ -2307,7 +2342,9 @@ mod tests {
             method => panic!("expected ExpressionOrExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(1), Some(20), Some(30), Some(40)]);
 
@@ -2342,7 +2379,9 @@ mod tests {
             method => panic!("expected ExpressionOrExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_float64_array(&result)?;
         assert_eq!(result.len(), batch.num_rows());
         // Rows 0 and 3 take `random()`, rows 1 and 2 take the `ELSE`
@@ -2432,7 +2471,9 @@ mod tests {
             )?);
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         assert_eq!(as_int32_array(&result)?, &Int32Array::from(vec![0, 1]));
         Ok(())
     }
@@ -2511,7 +2552,9 @@ mod tests {
             method => panic!("expected NoExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         assert_eq!(
             as_int32_array(&result)?,
             &Int32Array::from(vec![Some(1), Some(2), None])
@@ -2541,7 +2584,9 @@ mod tests {
             method => panic!("expected NoExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         assert_eq!(
             as_int32_array(&result)?,
             &Int32Array::from(vec![Some(1), Some(2), None])
@@ -2620,7 +2665,9 @@ mod tests {
             None,
         )?;
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         assert_eq!(
             as_int32_array(&result)?,
             &Int32Array::from(vec![Some(10), Some(0), None])
@@ -2679,14 +2726,16 @@ mod tests {
                 assert_eq!(projected.projection, vec![0]);
                 assert_eq!(projected.precomputed, vec![s_a, s_b]);
                 let projected_batch = projected
-                    .project_batch(&batch)?
+                    .project_batch(&batch, &EvaluateCtx::for_run(Arc::default()))?
                     .expect("batch should be projected");
                 assert_eq!(projected_batch.schema().metadata(), &metadata);
             }
             method => panic!("expected NoExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(10), Some(200), None, Some(400)]);
         assert_eq!(&expected, result);
@@ -2718,7 +2767,9 @@ mod tests {
             method => panic!("expected WithExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_string_array(&result);
         let expected = StringArray::from(vec![Some("p"), None, None, Some("four")]);
         assert_eq!(&expected, result);
@@ -2758,7 +2809,9 @@ mod tests {
             method => panic!("expected ExpressionOrExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(100), Some(20), Some(300), Some(13)]);
         assert_eq!(&expected, result);
@@ -2792,7 +2845,9 @@ mod tests {
             method => panic!("expected ExpressionOrExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected =
             Int32Array::from(vec![Some(-100), Some(200), Some(-300), Some(400)]);
@@ -2833,7 +2888,9 @@ mod tests {
             method => panic!("expected NoExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(100), Some(20), None, Some(40)]);
         assert_eq!(&expected, result);
@@ -2873,7 +2930,9 @@ mod tests {
             method => panic!("expected NoExpression, got {method:?}"),
         }
 
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         let expected = StructArray::try_new(
             batch.column(1).as_struct().fields().clone(),
             vec![
@@ -2946,7 +3005,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2981,7 +3040,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3055,7 +3114,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -3090,7 +3149,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3125,7 +3184,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3156,7 +3215,7 @@ mod tests {
 
         // many rows
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3176,7 +3235,7 @@ mod tests {
         let batch =
             RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(expected.clone())])?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3203,7 +3262,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3233,7 +3292,7 @@ mod tests {
         // SELECT CASE WHEN (NULL AND a = 'foo') THEN a ELSE NULL END
         let expr = Arc::new(CaseExpr::try_new(None, vec![(when, then)], None)?);
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_string_array(&result);
@@ -3492,7 +3551,7 @@ mod tests {
         ));
         let expr = CaseExpr::try_new(None, vec![(predicate, make_col("c2", 1))], None)?;
         assert_matches!(expr.eval_method, EvalMethod::InfallibleExprOrNull);
-        match expr.evaluate(&batch)? {
+        match expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))? {
             ColumnarValue::Array(array) => {
                 assert_eq!(1000, array.len());
                 assert_eq!(785, array.null_count());
@@ -3520,7 +3579,7 @@ mod tests {
             EvalMethod::ExpressionOrExpression(_)
         ));
         let result = expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result).expect("failed to downcast to Int32Array");
@@ -3738,7 +3797,9 @@ mod tests {
                 Arc::new(Int32Array::from_iter(rows.iter().map(|(_, b)| *b))),
             ],
         )?;
-        let result = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         assert_eq!(result.null_count() > 0, nullable);
         Ok(())
     }
@@ -3786,7 +3847,10 @@ mod tests {
             .nullable(&schema)
             .expect_err("invalid predicates must fail nullability inference");
         assert!(error.to_string().contains("invalid"), "{error}");
-        assert!(expr.evaluate(&batch).is_err());
+        assert!(
+            expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                .is_err()
+        );
         Ok(())
     }
 
@@ -4050,7 +4114,7 @@ mod tests {
         );
 
         let actual = expr
-            .evaluate(&batch)
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .expect("failed to evaluate case")
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");

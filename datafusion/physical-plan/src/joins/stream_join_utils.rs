@@ -5,6 +5,7 @@
 //! This file contains common subroutines for symmetric hash join
 //! related functionality, used both in join calculations and optimization rules.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
@@ -519,6 +520,7 @@ pub fn calculate_filter_expr_intervals(
     build_sorted_filter_expr: &mut SortedFilterExpr,
     probe_batch: &RecordBatch,
     probe_sorted_filter_expr: &mut SortedFilterExpr,
+    ctx: &EvaluateCtx,
 ) -> Result<()> {
     // If either build or probe side has no data, return early:
     if build_input_buffer.num_rows() == 0 || probe_batch.num_rows() == 0 {
@@ -528,11 +530,13 @@ pub fn calculate_filter_expr_intervals(
     update_filter_expr_interval(
         &build_input_buffer.slice(0, 1),
         build_sorted_filter_expr,
+        ctx,
     )?;
     // Calculate the interval for the probe side filter expression (if present):
     update_filter_expr_interval(
         &probe_batch.slice(probe_batch.num_rows() - 1, 1),
         probe_sorted_filter_expr,
+        ctx,
     )
 }
 
@@ -542,12 +546,13 @@ pub fn calculate_filter_expr_intervals(
 pub fn update_filter_expr_interval(
     batch: &RecordBatch,
     sorted_expr: &mut SortedFilterExpr,
+    ctx: &EvaluateCtx,
 ) -> Result<()> {
     // Evaluate the filter expression and convert the result to an array:
     let array = sorted_expr
         .origin_sorted_expr()
         .expr
-        .evaluate(batch)?
+        .evaluate(batch, ctx)?
         .into_array(1)?;
     // Convert the array to a ScalarValue:
     let value = ScalarValue::try_from_array(&array, 0)?;

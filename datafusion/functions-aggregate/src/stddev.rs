@@ -396,6 +396,7 @@ mod tests {
     use datafusion_expr::AggregateUDF;
     use datafusion_functions_aggregate_common::utils::get_accum_scalar_values_as_arrays;
     use datafusion_physical_expr::expressions::col;
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
     #[test]
     fn stddev_groups_preserving_reads() -> Result<()> {
@@ -506,12 +507,12 @@ mod tests {
 
         let value1 = vec![
             col("a", schema)?
-                .evaluate(batch1)
+                .evaluate(batch1, &EvaluateCtx::for_run(Arc::default()))
                 .and_then(|v| v.into_array(batch1.num_rows()))?,
         ];
         let value2 = vec![
             col("a", schema)?
-                .evaluate(batch2)
+                .evaluate(batch2, &EvaluateCtx::for_run(Arc::default()))
                 .and_then(|v| v.into_array(batch2.num_rows()))?,
         ];
 

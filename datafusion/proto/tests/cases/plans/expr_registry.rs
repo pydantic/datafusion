@@ -5,6 +5,7 @@
 //! Extension `PhysicalExpr`s decoded by name through a
 //! [`ProtoDecoderRegistry`] instead of a [`PhysicalExtensionCodec`].
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{Debug, Display, Formatter};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -147,8 +148,8 @@ impl<K: TagKind> PhysicalExpr for TaggedExpr<K> {
         self.child.nullable(input_schema)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        self.child.evaluate(batch)
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        self.child.evaluate(batch, ctx)
     }
 
     fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
@@ -267,8 +268,8 @@ impl PhysicalExpr for FunctionRefExpr {
         self.child.nullable(input_schema)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        self.child.evaluate(batch)
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        self.child.evaluate(batch, ctx)
     }
 
     fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
@@ -733,8 +734,8 @@ impl PhysicalExpr for IdentityExpr {
         self.child.nullable(input_schema)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-        self.child.evaluate(batch)
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
+        self.child.evaluate(batch, ctx)
     }
 
     fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {

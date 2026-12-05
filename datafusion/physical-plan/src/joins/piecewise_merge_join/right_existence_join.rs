@@ -85,6 +85,7 @@
 //!
 //! [`PiecewiseMergeJoinExec`]: super::PiecewiseMergeJoinExec
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 use std::task::{Poll, ready};
 
@@ -126,6 +127,7 @@ pub(super) struct RightExistencePWMJStream {
     /// Physical expression evaluated on the streamed side. The buffered side's
     /// equivalent is already evaluated when the buffered side is collected.
     on_streamed: PhysicalExprRef,
+    eval_ctx: EvaluateCtx,
     /// `RightSemi`, `RightAnti`, or `RightMark`
     join_type: JoinType,
     /// Comparison operator
@@ -156,6 +158,7 @@ impl RightExistencePWMJStream {
         buffered_extreme_fut: OnceFut<BufferedExtreme>,
         join_metrics: BuildProbeJoinMetrics,
         batch_size: usize,
+        eval_ctx: EvaluateCtx,
     ) -> Self {
         Self {
             output_batches: Box::new(BatchCoalescer::new(
@@ -164,6 +167,7 @@ impl RightExistencePWMJStream {
             )),
             schema,
             on_streamed,
+            eval_ctx,
             join_type,
             operator,
             streamed,
@@ -281,7 +285,7 @@ impl RightExistencePWMJStream {
 
         let stream_values = ColumnarValue::Array(
             self.on_streamed
-                .evaluate(batch)?
+                .evaluate(batch, &self.eval_ctx)?
                 .into_array(batch.num_rows())?,
         );
 

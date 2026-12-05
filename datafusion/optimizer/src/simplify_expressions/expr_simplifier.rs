@@ -9,6 +9,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use datafusion_physical_expr::EvaluateCtx;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Not;
@@ -724,7 +725,7 @@ impl ConstEvaluator {
                     false => Some(FieldMetadata::from(m)),
                 }
             });
-        let col_val = match phys_expr.evaluate(&DUMMY_BATCH) {
+        let col_val = match phys_expr.evaluate(&DUMMY_BATCH, EvaluateCtx::planning()) {
             Ok(v) => v,
             Err(err) => return ConstSimplifyResult::SimplifyRuntimeError(err, expr),
         };
@@ -5098,7 +5099,7 @@ mod tests {
                 &props,
                 &PhysicalPlanningContext::default(),
             )?
-            .evaluate(batch)?
+            .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
         };
         let original_result = evaluate(&original)?;
@@ -5206,7 +5207,7 @@ mod tests {
                             &ExecutionProps::new(),
                             &PhysicalPlanningContext::default(),
                         )?
-                        .evaluate(&batch)?
+                        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                         .into_array(batch.num_rows())?;
                         assert_eq!(actual.as_boolean(), &BooleanArray::from(expected));
                     }

@@ -25,6 +25,7 @@ use crate::{
     ChildrenPropertiesMode, DisplayFormatType, ExecutionPlan, PhysicalExpr,
     ReplaceChildrenOptions, validate_child_count,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -457,10 +458,12 @@ impl ExecutionPlan for ProjectionExec {
         );
 
         let projector = self.projector.with_metrics(&self.metrics, partition);
+        let eval_ctx = context.evaluate_ctx();
         Ok(Box::pin(ProjectionStream::new(
             projector,
             self.input.execute(partition, context)?,
             BaselineMetrics::new(&self.metrics, partition),
+            eval_ctx,
         )?))
     }
 
@@ -736,18 +739,20 @@ impl ProjectionStream {
         projector: Projector,
         input: SendableRecordBatchStream,
         baseline_metrics: BaselineMetrics,
+        eval_ctx: EvaluateCtx,
     ) -> Result<Self> {
         Ok(Self {
             projector,
             input,
             baseline_metrics,
+            eval_ctx,
         })
     }
 
     fn batch_project(&self, batch: &RecordBatch) -> Result<RecordBatch> {
         // Records time on drop
         let _timer = self.baseline_metrics.elapsed_compute().timer();
-        self.projector.project_batch(batch)
+        self.projector.project_batch(batch, &self.eval_ctx)
     }
 }
 
@@ -756,6 +761,7 @@ struct ProjectionStream {
     projector: Projector,
     input: SendableRecordBatchStream,
     baseline_metrics: BaselineMetrics,
+    eval_ctx: EvaluateCtx,
 }
 
 impl Stream for ProjectionStream {
@@ -2657,12 +2663,11 @@ mod tests {
         // simulate projection's parent create a dynamic filter on "a"
         let projected_schema = projection.schema();
         let col_a = col("a", &projected_schema)?;
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::clone(&col_a)],
-            lit(true),
-        ));
+        let dynamic_filter =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&col_a)]));
         // Initial state should be lit(true)
-        let current = dynamic_filter.current()?;
+        let run = TaskContext::default().evaluate_ctx();
+        let current = dynamic_filter.current(&run)?;
         assert_eq!(format!("{current}"), "true");
 
         let dyn_phy_expr: Arc<dyn PhysicalExpr> = Arc::clone(&dynamic_filter) as _;
@@ -2684,17 +2689,18 @@ mod tests {
         // Update to a > 5 (after projection, b is now called a)
         let new_expr =
             Arc::new(BinaryExpr::new(Arc::clone(&col_a), Operator::Gt, lit(5i32)));
-        dynamic_filter.update(new_expr)?;
+        dynamic_filter.update(&run, new_expr)?;
 
         // Now it should be a > 5
-        let current = dynamic_filter.current()?;
+        let current = dynamic_filter.current(&run)?;
         assert_eq!(format!("{current}"), "a@0 > 5");
 
         // Check currently pushed_filters is b - 1 > 5 (because b - 1 is projected as a)
-        assert_eq!(
-            format!("{}", pushed_filters.predicate),
-            "DynamicFilter [ b@0 - 1 > 5 ]"
-        );
+        let pushed = pushed_filters
+            .predicate
+            .downcast_ref::<DynamicFilterPhysicalExpr>()
+            .expect("the pushed filter is a dynamic filter");
+        assert_eq!(format!("{}", pushed.current(&run)?), "b@0 - 1 > 5");
 
         Ok(())
     }

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
@@ -772,6 +773,7 @@ impl ExecutionPlan for FilterExec {
         Ok(Box::pin(FilterExecStream {
             schema: self.schema(),
             predicate: Arc::clone(&self.predicate),
+            eval_ctx: context.evaluate_ctx(),
             input: self.input.execute(partition, context)?,
             metrics,
             projection: self.projection.clone(),
@@ -1942,6 +1944,7 @@ struct FilterExecStream {
     projection: Option<ProjectionRef>,
     /// Batch coalescer to combine small batches
     batch_coalescer: LimitedBatchCoalescer,
+    eval_ctx: EvaluateCtx,
 }
 
 /// The metrics for `FilterExec`
@@ -1968,17 +1971,19 @@ impl FilterExecMetrics {
 pub fn batch_filter(
     batch: &RecordBatch,
     predicate: &Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
-    filter_and_project(batch, predicate, None)
+    filter_and_project(batch, predicate, None, ctx)
 }
 
 fn filter_and_project(
     batch: &RecordBatch,
     predicate: &Arc<dyn PhysicalExpr>,
     projection: Option<&[usize]>,
+    ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
     predicate
-        .evaluate(batch)
+        .evaluate(batch, ctx)
         .and_then(|v| v.into_array(batch.num_rows()))
         .and_then(|array| {
             Ok(match (as_boolean_array(&array), projection) {
@@ -2030,7 +2035,7 @@ impl Stream for FilterExecStream {
                 Some(Ok(batch)) => {
                     let timer = elapsed_compute.timer();
                     let status = self.predicate.as_ref()
-                        .evaluate(&batch)
+                        .evaluate(&batch, &self.eval_ctx)
                         .and_then(|v| v.into_array(batch.num_rows()))
                         .and_then(|array| {
                             Ok(match self.projection.as_ref()  {
@@ -3314,7 +3319,11 @@ mod tests {
             vec![Arc::new(Int32Array::from(vec![i32::MIN]))],
         )
         .unwrap();
-        let result = predicate.evaluate(&batch).unwrap().into_array(1).unwrap();
+        let result = predicate
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap()
+            .into_array(1)
+            .unwrap();
         assert_eq!(
             result.as_ref(),
             &arrow::array::BooleanArray::from(vec![true])

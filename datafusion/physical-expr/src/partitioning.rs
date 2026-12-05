@@ -15,6 +15,7 @@ pub use datafusion_common::SplitPoint;
 use datafusion_common::tree_node::{Transformed, TreeNode};
 use datafusion_common::{Result, ScalarValue, plan_err, validate_range_split_points};
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::format_physical_expr_list;
 use datafusion_physical_expr_common::sort_expr::{LexOrdering, PhysicalSortExpr};
 #[cfg(feature = "proto")]
@@ -543,7 +544,11 @@ fn evaluate_with_range_value(
         return None;
     }
 
-    match rewritten.data.evaluate(create_dummy_batch().ok()?).ok()? {
+    match rewritten
+        .data
+        .evaluate(create_dummy_batch().ok()?, EvaluateCtx::planning())
+        .ok()?
+    {
         ColumnarValue::Scalar(value) => Some(value),
         ColumnarValue::Array(array) => ScalarValue::try_from_array(&array, 0).ok(),
     }
@@ -1646,7 +1651,9 @@ mod tests {
             .map(|values| {
                 let input = Arc::new(PrimitiveArray::<T>::from_iter(values));
                 let batch = RecordBatch::try_new(Arc::clone(schema), vec![input])?;
-                let output = function.evaluate(&batch)?.into_array(batch.num_rows())?;
+                let output = function
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+                    .into_array(batch.num_rows())?;
                 (0..output.len())
                     .map(|i| ScalarValue::try_from_array(&output, i))
                     .collect::<Result<HashSet<_>>>()

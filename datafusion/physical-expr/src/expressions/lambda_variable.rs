@@ -4,6 +4,7 @@
 
 //! Physical lambda variable reference: [`LambdaVariable`]
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ impl PhysicalExpr for LambdaVariable {
         Ok(self.field.is_nullable())
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, _ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         if self.index >= batch.num_columns() {
             return internal_err!(
                 "PhysicalExpr LambdaVariable references column '{}' at index {} (zero-based) but batch only has {} columns: {:?}",

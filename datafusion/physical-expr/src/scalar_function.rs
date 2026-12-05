@@ -16,6 +16,7 @@
 //! This module also has a set of coercion rules to improve user experience: if an argument i32 is passed
 //! to a function that supports f64, it is coerced to f64.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{self, Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -244,11 +245,11 @@ impl PhysicalExpr for ScalarFunctionExpr {
         Ok(self.return_field.is_nullable())
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         let args = self
             .args
             .iter()
-            .map(|e| e.evaluate(batch))
+            .map(|e| e.evaluate(batch, ctx))
             .collect::<Result<Vec<_>>>()?;
 
         let arg_fields = self

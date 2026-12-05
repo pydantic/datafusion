@@ -45,6 +45,7 @@ use datafusion_common::{
 use datafusion_datasource::file_compression_type::FileCompressionType;
 use datafusion_datasource::{TableSchema, TableSchemaBuilder};
 use datafusion_expr::ColumnarValue;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::proto_decode::PhysicalExprDecodeCtx;
 use datafusion_physical_expr_common::physical_expr::proto_encode::PhysicalExprEncodeCtx;
 use datafusion_proto::bytes::{
@@ -775,7 +776,11 @@ fn roundtrip_parquet_exec_with_custom_predicate_expr() -> Result<()> {
             unreachable!()
         }
 
-        fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+        fn evaluate(
+            &self,
+            _batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
             unreachable!()
         }
 

@@ -52,6 +52,7 @@
 //! - `WHERE s['value'] > 5` — pushed down (accesses a primitive leaf)
 //! - `WHERE s IS NOT NULL`  — not pushed down (references the whole struct)
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 use arrow::array::BooleanArray;
@@ -105,6 +106,7 @@ pub(crate) struct DatafusionArrowPredicate {
     rows_matched: metrics::Count,
     /// how long was spent evaluating this predicate
     time: metrics::Time,
+    eval_ctx: EvaluateCtx,
 }
 
 impl DatafusionArrowPredicate {
@@ -129,6 +131,7 @@ impl DatafusionArrowPredicate {
             rows_pruned,
             rows_matched,
             time,
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
     }
 }
@@ -143,7 +146,7 @@ impl ArrowPredicate for DatafusionArrowPredicate {
         let mut timer = self.time.timer();
 
         self.physical_expr
-            .evaluate(&batch)
+            .evaluate(&batch, &self.eval_ctx)
             .and_then(|v| v.into_array(batch.num_rows()))
             .and_then(|array| {
                 let bool_arr = as_boolean_array(&array)?.clone();
@@ -415,6 +418,7 @@ pub fn build_row_filter(
     metadata: &ParquetMetaData,
     reorder_predicates: bool,
     file_metrics: &ParquetFileMetrics,
+    ctx: &EvaluateCtx,
 ) -> Result<Option<RowFilter>> {
     // Implemented on top of the prebuild split so there is a single place
     // that splits conjuncts, orders candidates, and wires metrics — callers
@@ -428,6 +432,7 @@ pub fn build_row_filter(
         &prebuilt,
         reorder_predicates,
         file_metrics,
+        ctx,
     )))
 }
 
@@ -521,6 +526,7 @@ pub(crate) fn row_filter_from_prebuilt(
     prebuilt: &[PrebuiltRowFilterCandidate],
     reorder_predicates: bool,
     file_metrics: &ParquetFileMetrics,
+    eval_ctx: &EvaluateCtx,
 ) -> RowFilter {
     let rows_pruned = &file_metrics.pushdown_rows_pruned;
     let rows_matched = &file_metrics.pushdown_rows_matched;
@@ -551,6 +557,7 @@ pub(crate) fn row_filter_from_prebuilt(
                 rows_pruned: predicate_rows_pruned,
                 rows_matched: predicate_rows_matched,
                 time: time.clone(),
+                eval_ctx: eval_ctx.clone(),
             }) as Box<dyn ArrowPredicate>
         })
         .collect();
@@ -921,10 +928,16 @@ mod test {
         let file_metrics =
             ParquetFileMetrics::new(0, &format!("{func_name}.parquet"), &metrics);
 
-        let row_filter =
-            build_row_filter(&expr, &file_schema, &metadata, false, &file_metrics)
-                .expect("building row filter")
-                .expect("row filter should exist");
+        let row_filter = build_row_filter(
+            &expr,
+            &file_schema,
+            &metadata,
+            false,
+            &file_metrics,
+            &EvaluateCtx::for_run(Arc::default()),
+        )
+        .expect("building row filter")
+        .expect("row filter should exist");
 
         let reader = parquet_reader_builder
             .with_row_filter(row_filter)
@@ -1635,10 +1648,16 @@ mod test {
         let metrics = ExecutionPlanMetricsSet::new();
         let file_metrics = ParquetFileMetrics::new(0, "struct_e2e.parquet", &metrics);
 
-        let row_filter =
-            build_row_filter(&expr, &file_schema, &metadata, false, &file_metrics)
-                .expect("building row filter")
-                .expect("row filter should exist");
+        let row_filter = build_row_filter(
+            &expr,
+            &file_schema,
+            &metadata,
+            false,
+            &file_metrics,
+            &EvaluateCtx::for_run(Arc::default()),
+        )
+        .expect("building row filter")
+        .expect("row filter should exist");
 
         let reader = parquet_reader_builder
             .with_row_filter(row_filter)
@@ -1663,7 +1682,8 @@ mod test {
         table_schema: &Arc<Schema>,
     ) -> bool {
         let batch = RecordBatch::new_empty(Arc::clone(table_schema));
-        expr.evaluate(&batch).is_ok()
+        expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .is_ok()
     }
 
     /// Multiple sibling fields under one struct root: `s['value'] AND s['label']`.
@@ -2091,10 +2111,16 @@ mod test {
         let file_metrics =
             ParquetFileMetrics::new(0, "shared_prefix_e2e.parquet", &metrics);
 
-        let row_filter =
-            build_row_filter(&expr, &file_schema, &metadata, false, &file_metrics)
-                .expect("building row filter")
-                .expect("row filter should exist");
+        let row_filter = build_row_filter(
+            &expr,
+            &file_schema,
+            &metadata,
+            false,
+            &file_metrics,
+            &EvaluateCtx::for_run(Arc::default()),
+        )
+        .expect("building row filter")
+        .expect("row filter should exist");
 
         let reader = parquet_reader_builder
             .with_row_filter(row_filter)

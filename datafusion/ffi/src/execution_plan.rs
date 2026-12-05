@@ -671,7 +671,7 @@ impl ExecutionPlan for ForeignExecutionPlan {
 
 #[cfg(any(test, feature = "integration-tests"))]
 pub mod tests {
-    use datafusion_physical_expr::expressions::{DynamicFilterPhysicalExpr, lit};
+    use datafusion_physical_expr::expressions::DynamicFilterPhysicalExpr;
     use datafusion_physical_plan::execution_plan::{Boundedness, EmissionType};
     use datafusion_physical_plan::{Partitioning, PhysicalExpr};
 
@@ -892,7 +892,7 @@ pub mod tests {
     }
 
     pub(crate) fn create_dynamic_filter() -> Arc<DynamicFilterPhysicalExpr> {
-        Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)))
+        Arc::new(DynamicFilterPhysicalExpr::new(vec![]))
     }
 
     #[test]

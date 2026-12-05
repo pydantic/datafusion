@@ -4,6 +4,7 @@
 
 //! This program demonstrates the DataFusion expression simplification API.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use insta::assert_snapshot;
 
 use arrow::array::types::IntervalDayTime;
@@ -164,7 +165,9 @@ fn evaluate_physical_boolean_expr(
     physical_expr: Arc<dyn datafusion_physical_expr::PhysicalExpr>,
     batch: &RecordBatch,
 ) -> Vec<Option<bool>> {
-    let value = physical_expr.evaluate(batch).unwrap();
+    let value = physical_expr
+        .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
+        .unwrap();
     let array = value.into_array(batch.num_rows()).unwrap();
     array
         .as_any()

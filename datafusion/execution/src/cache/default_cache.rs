@@ -908,6 +908,7 @@ mod tests {
         fn evaluate(
             &self,
             _batch: &RecordBatch,
+            _ctx: &datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx,
         ) -> datafusion_common::Result<ColumnarValue> {
             unimplemented!()
         }

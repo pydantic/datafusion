@@ -21,6 +21,7 @@ use crate::{
     PartitionedFile, TableSchema,
     file_stream::{FileOpenFuture, FileOpener},
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
 /// A file opener that handles applying a projection on top of an inner opener.
 ///
@@ -82,7 +83,10 @@ impl FileOpener for ProjectionOpener {
             let stream = inner.await?;
             let stream = stream.map(move |batch| {
                 let batch = batch?;
-                let batch = projector.project_batch(&batch)?;
+                // `FileOpener::open` has no run context. The projection only
+                // rewrites columns, partition values and file names, which
+                // need no run state.
+                let batch = projector.project_batch(&batch, EvaluateCtx::planning())?;
                 Ok(batch)
             });
             Ok(stream.boxed())
@@ -463,7 +467,9 @@ mod test {
         let projector = injected_projection
             .make_projector(&file_batch.schema())
             .unwrap();
-        let result = projector.project_batch(&file_batch).unwrap();
+        let result = projector
+            .project_batch(&file_batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
 
         // Verify the output has the correct column order: id, bool_col, date, tinyint_col
         assert_eq!(result.num_columns(), 4);
@@ -688,7 +694,9 @@ mod test {
 
         // Apply projection
         let projector = injected.make_projector(&data.schema()).unwrap();
-        let result = projector.project_batch(&data).unwrap();
+        let result = projector
+            .project_batch(&data, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
 
         assert_eq!(result.num_columns(), 4);
         assert_eq!(

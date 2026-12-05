@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod sp_repartition_fuzz_tests {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::sync::Arc;
 
     use arrow::array::{ArrayRef, Int64Array, RecordBatch, UInt64Array};
@@ -234,6 +235,7 @@ mod sp_repartition_fuzz_tests {
 
             // Internally SortPreservingMergeExec uses this function for merging.
             let res = StreamingMergeBuilder::new()
+                .with_evaluate_ctx(EvaluateCtx::for_run(Arc::default()))
                 .with_streams(streams)
                 .with_schema(schema)
                 .with_expressions(&exprs)
@@ -249,7 +251,12 @@ mod sp_repartition_fuzz_tests {
                 let err_msg = format!("error in eq properties: {eq_properties:?}");
                 let sort_columns = ordering
                     .iter()
-                    .map(|sort_expr| sort_expr.evaluate_to_sort_column(&res))
+                    .map(|sort_expr| {
+                        sort_expr.evaluate_to_sort_column(
+                            &res,
+                            &EvaluateCtx::for_run(Arc::default()),
+                        )
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let orig_columns = sort_columns
                     .iter()

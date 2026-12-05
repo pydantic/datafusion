@@ -24,6 +24,7 @@ use arrow::datatypes::FieldRef;
 use arrow::record_batch::RecordBatch;
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err};
 use datafusion_expr::{Accumulator, WindowFrame, WindowFrameBound, WindowFrameUnits};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::sort_expr::PhysicalSortExpr;
 
 /// Reverses an aggregate-backed window expression.
@@ -193,16 +194,17 @@ impl WindowExpr for PlainAggregateWindowExpr {
         self.aggregate.expressions()
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ArrayRef> {
-        self.aggregate_evaluate(batch)
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ArrayRef> {
+        self.aggregate_evaluate(batch, ctx)
     }
 
     fn evaluate_partitions(
         &self,
         batch: &RecordBatch,
         partitions: &[Range<usize>],
+        ctx: &EvaluateCtx,
     ) -> Result<Option<ArrayRef>> {
-        self.aggregate_evaluate_partitions(batch, partitions)
+        self.aggregate_evaluate_partitions(batch, partitions, ctx)
     }
 
     fn evaluate_stateful(

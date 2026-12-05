@@ -4,6 +4,7 @@
 
 //! Literal expressions for physical operations
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -95,7 +96,11 @@ impl PhysicalExpr for Literal {
         Ok(Arc::clone(&self.field))
     }
 
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         Ok(ColumnarValue::Scalar(self.value.clone()))
     }
 
@@ -225,7 +230,7 @@ mod tests {
         assert_eq!("42", format!("{literal_expr}"));
 
         let literal_array = literal_expr
-            .evaluate(&batch)?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let literal_array = as_int32_array(&literal_array)?;

@@ -38,6 +38,7 @@
 //! The plan buffers the trailing prefix group across incoming batches and
 //! continues partial sorting once that group is complete.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::Debug;
 use std::ops::Range;
 use std::pin::Pin;
@@ -459,6 +460,7 @@ impl ExecutionPlan for PartialSortExec {
             fetch: self.fetch,
             is_closed: false,
             baseline_metrics: BaselineMetrics::new(&self.metrics_set, partition),
+            eval_ctx: context.evaluate_ctx(),
         }))
     }
 
@@ -497,6 +499,7 @@ struct PartialSortStream {
     is_closed: bool,
     /// Execution metrics
     baseline_metrics: BaselineMetrics,
+    eval_ctx: EvaluateCtx,
 }
 
 /// Describes completed prefix groups without concatenating their backing batches.
@@ -819,7 +822,7 @@ impl PartialSortStream {
         };
 
         if let Some(suffix_ordering) = &self.suffix_ordering {
-            sort_batch(&batch, suffix_ordering, self.fetch)
+            sort_batch(&batch, suffix_ordering, self.fetch, &self.eval_ctx)
         } else {
             let row_count = self
                 .fetch
@@ -842,7 +845,7 @@ impl PartialSortStream {
                 self.suffix_ordering
                     .iter()
                     .flat_map(|exprs| exprs.iter())
-                    .map(|expr| expr.evaluate_to_sort_column(batch))
+                    .map(|expr| expr.evaluate_to_sort_column(batch, &self.eval_ctx))
                     .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -903,7 +906,7 @@ impl PartialSortStream {
 
     fn get_prefix_ranges(&self, batch: &RecordBatch) -> Result<Vec<Range<usize>>> {
         let common_prefix_sort_keys = (0..self.common_prefix_length)
-            .map(|idx| self.expr[idx].evaluate_to_sort_column(batch))
+            .map(|idx| self.expr[idx].evaluate_to_sort_column(batch, &self.eval_ctx))
             .collect::<Result<Vec<_>>>()?;
         evaluate_partition_ranges(batch.num_rows(), &common_prefix_sort_keys)
     }
@@ -919,8 +922,10 @@ impl PartialSortStream {
         let current_row = batch.slice(0, 1);
 
         for sort_expr in self.expr.iter().take(self.common_prefix_length) {
-            let previous_key = sort_expr.evaluate_to_sort_column(&previous_row)?;
-            let current_key = sort_expr.evaluate_to_sort_column(&current_row)?;
+            let previous_key =
+                sort_expr.evaluate_to_sort_column(&previous_row, &self.eval_ctx)?;
+            let current_key =
+                sort_expr.evaluate_to_sort_column(&current_row, &self.eval_ctx)?;
             let comparator = make_comparator(
                 previous_key.values.as_ref(),
                 current_key.values.as_ref(),

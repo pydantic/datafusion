@@ -8,6 +8,7 @@ use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use crate::evaluate_ctx::EvaluateCtx;
 use crate::utils::scatter;
 
 use arrow::array::{Array, ArrayRef, BooleanArray, new_empty_array};
@@ -72,7 +73,13 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         Ok(self.return_field(input_schema)?.is_nullable())
     }
     /// Evaluate an expression against a RecordBatch
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue>;
+    ///
+    /// `ctx` carries per-execution state, such as the [`RunState`] of the
+    /// running query. Implementations with children must pass the same `ctx`
+    /// to them. Callers outside of an execution use [`EvaluateCtx::empty`].
+    ///
+    /// [`RunState`]: crate::evaluate_ctx::RunState
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue>;
     /// The output field associated with this expression
     fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> {
         Ok(Arc::new(Field::new(
@@ -109,6 +116,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         &self,
         batch: &RecordBatch,
         selection: &BooleanArray,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let row_count = batch.num_rows();
         if row_count != selection.len() {
@@ -122,7 +130,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
         if selection.null_count() == 0 && !selection.has_false() {
             // All values from the `selection` filter are true and match the input batch.
             // No need to perform any filtering.
-            return self.evaluate(batch);
+            return self.evaluate(batch, ctx);
         }
 
         // Next, prepare the result array for each 'true' row in the selection vector.
@@ -141,7 +149,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
             // (worst case of length `row_count - 1`) of all the arrays in the record batch.
             // The resulting `filtered_batch` will contain one row per true in `selection`.
             let filtered_batch = filter_record_batch(batch, selection)?;
-            self.evaluate(&filtered_batch)?
+            self.evaluate(&filtered_batch, ctx)?
         };
 
         // Finally, scatter the filtered result array so that the indices match the input rows again.
@@ -414,9 +422,11 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
     /// and send it across the wire to a remote executor may want to call this method after
     /// every batch on the source side and broadcast / update the current snapshot to the remote executor.
     ///
+    /// `ctx` selects the run whose state the snapshot captures.
+    ///
     /// Note for implementers: this method should *not* handle recursion.
     /// Recursion is handled in [`snapshot_physical_expr`].
-    fn snapshot(&self) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+    fn snapshot(&self, _ctx: &EvaluateCtx) -> Result<Option<Arc<dyn PhysicalExpr>>> {
         // By default, we return None to indicate that this PhysicalExpr does not
         // have any dynamic references or state.
         // This is a safe default behavior.
@@ -431,8 +441,8 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
     /// Static expressions that do not change over time should return 0, as does the default implementation.
     /// You should not call this method directly as it does not handle recursion.
     /// Instead use [`snapshot_generation`] to handle recursion and capture the
-    /// full state of the `PhysicalExpr`.
-    fn snapshot_generation(&self) -> u64 {
+    /// full state of the `PhysicalExpr`. `ctx` selects the run.
+    fn snapshot_generation(&self, _ctx: &EvaluateCtx) -> u64 {
         // By default, we return 0 to indicate that this PhysicalExpr does not
         // have any dynamic references or state.
         // Since the recursive algorithm XORs the generations of all children the overall
@@ -933,7 +943,7 @@ where
 /// # impl PhysicalExpr for MyExpr {
 /// # fn data_type(&self, input_schema: &Schema) -> Result<DataType> { unimplemented!() }
 /// # fn nullable(&self, input_schema: &Schema) -> Result<bool> { unimplemented!() }
-/// # fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> { unimplemented!() }
+/// # fn evaluate(&self, batch: &RecordBatch, _ctx: &datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx) -> Result<ColumnarValue> { unimplemented!() }
 /// # fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> { unimplemented!() }
 /// # fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>>{ unimplemented!() }
 /// # fn with_new_children(self: Arc<Self>, children: Vec<Arc<dyn PhysicalExpr>>) -> Result<Arc<dyn PhysicalExpr>> { unimplemented!() }
@@ -980,8 +990,9 @@ pub fn fmt_sql(expr: &dyn PhysicalExpr) -> impl Display + '_ {
 /// returns itself.
 pub fn snapshot_physical_expr(
     expr: Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
 ) -> Result<Arc<dyn PhysicalExpr>> {
-    snapshot_physical_expr_opt(expr).data()
+    snapshot_physical_expr_opt(expr, ctx).data()
 }
 
 /// Take a snapshot of the given `PhysicalExpr` if it is dynamic.
@@ -999,9 +1010,10 @@ pub fn snapshot_physical_expr(
 /// along with the resulting `PhysicalExpr`.
 pub fn snapshot_physical_expr_opt(
     expr: Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
 ) -> Result<Transformed<Arc<dyn PhysicalExpr>>> {
     expr.transform_up(|e| {
-        if let Some(snapshot) = e.snapshot()? {
+        if let Some(snapshot) = e.snapshot(ctx)? {
             Ok(Transformed::yes(snapshot))
         } else {
             Ok(Transformed::no(Arc::clone(&e)))
@@ -1017,11 +1029,11 @@ pub fn snapshot_physical_expr_opt(
 ///
 /// This algorithm will not produce collisions as long as the structure of the
 /// `PhysicalExpr` does not change and no `PhysicalExpr` decrements its own generation.
-pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>) -> u64 {
+pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>, ctx: &EvaluateCtx) -> u64 {
     let mut generation = 0u64;
     expr.apply(|e| {
         // Add the current generation of the `PhysicalExpr` to our global generation.
-        generation = generation.wrapping_add(e.snapshot_generation());
+        generation = generation.wrapping_add(e.snapshot_generation(ctx));
         Ok(TreeNodeRecursion::Continue)
     })
     .expect("this traversal is infallible");
@@ -1035,12 +1047,12 @@ pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>) -> u64 {
 #[deprecated(
     since = "55.0.0",
     note = "Downcast to `DynamicFilterPhysicalExpr`, or use \
-    `DynamicFilterTracking::classify(expr).contains_dynamic_filter()` from \
+    `DynamicFilterTracking::classify(expr, ctx)?.contains_dynamic_filter()` from \
     `datafusion_physical_expr`"
 )]
 pub fn is_dynamic_physical_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     // If the generation is non-zero, then this `PhysicalExpr` is dynamic.
-    snapshot_generation(expr) != 0
+    snapshot_generation(expr, EvaluateCtx::planning()) != 0
 }
 
 /// Returns true if the expression is volatile, i.e. whether it can return different
@@ -1070,6 +1082,7 @@ pub fn is_volatile(expr: &Arc<dyn PhysicalExpr>) -> bool {
 
 #[cfg(test)]
 mod test {
+    use crate::evaluate_ctx::EvaluateCtx;
     use crate::physical_expr::PhysicalExpr;
     use arrow::array::{Array, BooleanArray, Int64Array, RecordBatch};
     use arrow::datatypes::{DataType, Schema};
@@ -1092,6 +1105,7 @@ mod test {
         fn evaluate(
             &self,
             batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
         ) -> datafusion_common::Result<ColumnarValue> {
             let data = vec![1; batch.num_rows()];
             Ok(ColumnarValue::Array(Arc::new(Int64Array::from(data))))
@@ -1145,7 +1159,9 @@ mod test {
         let expr = TestExpr {};
 
         // First check that the `evaluate_selection` is the expected one
-        let selection_result = expr.evaluate_selection(batch, selection).unwrap();
+        let selection_result = expr
+            .evaluate_selection(batch, selection, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         assert_eq!(
             expected.to_array(1).unwrap().len(),
             selection_result.to_array(1).unwrap().len(),
@@ -1162,7 +1178,9 @@ mod test {
         if (0..batch.num_rows())
             .all(|row_idx| row_idx < selection.len() && selection.value(row_idx))
         {
-            let empty_result = expr.evaluate(batch).unwrap();
+            let empty_result = expr
+                .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
+                .unwrap();
 
             assert_arrays_eq!(
                 empty_result,
@@ -1176,7 +1194,11 @@ mod test {
         let expr = TestExpr {};
 
         // First check that the `evaluate_selection` is the expected one
-        let selection_result = expr.evaluate_selection(batch, selection);
+        let selection_result = expr.evaluate_selection(
+            batch,
+            selection,
+            &EvaluateCtx::for_run(Arc::default()),
+        );
         assert!(selection_result.is_err(), "evaluate_selection should fail");
     }
 

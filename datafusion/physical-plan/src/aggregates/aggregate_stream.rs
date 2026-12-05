@@ -26,6 +26,7 @@ use datafusion_execution::TaskContext;
 use datafusion_expr::Operator;
 use datafusion_physical_expr::PhysicalExpr;
 use datafusion_physical_expr::expressions::{BinaryExpr, lit};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use futures::stream::BoxStream;
 use itertools::Itertools;
 use std::borrow::Cow;
@@ -69,6 +70,7 @@ struct AggregateStreamInner {
     // ==== Execution Resources ====
     baseline_metrics: BaselineMetrics,
     reservation: MemoryReservation,
+    eval_ctx: EvaluateCtx,
 }
 
 impl AggregateStreamInner {
@@ -196,7 +198,7 @@ impl AggregateStreamInner {
         // but only if any bound actually changed.
         if bounds_changed {
             let predicate = self.build_dynamic_filter_from_accumulator_bounds()?;
-            filter_state.filter.update(predicate)?;
+            filter_state.filter.update(&self.eval_ctx, predicate)?;
         }
 
         Ok(())
@@ -350,10 +352,10 @@ impl AggregateStream {
         // 1. AggregateExec did the check and ensure it supports the dynamic filter
         //    (its dynamic_filter field will be Some(..))
         // 2. Aggregate dynamic filter is enabled from the config
-        let mut maybe_dynamic_filter = match agg.dynamic_filter.as_ref() {
-            Some(filter) => Some(Arc::clone(filter)),
-            _ => None,
-        };
+        let mut maybe_dynamic_filter = agg
+            .dynamic_filter
+            .as_ref()
+            .map(|filter| filter.for_run(&context.evaluate_ctx()));
 
         if !context
             .session_config()
@@ -377,6 +379,7 @@ impl AggregateStream {
             reservation,
             finished: false,
             agg_dyn_filter_state: maybe_dynamic_filter,
+            eval_ctx: context.evaluate_ctx(),
         };
 
         let stream = futures::stream::unfold(inner, |mut this| async move {
@@ -414,6 +417,7 @@ impl AggregateStream {
                                 &mut this.filters,
                                 &this.aggregate_argument_metrics,
                                 &this.aggregate_accumulator_metrics,
+                                &this.eval_ctx,
                             )
                         };
 
@@ -490,6 +494,7 @@ impl RecordBatchStream for AggregateStream {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 /// Perform group-by aggregation for the given [`RecordBatch`].
 ///
 /// If successful, this returns the additional number of bytes that were allocated during this process.
@@ -503,6 +508,7 @@ fn aggregate_batch(
     filters: &mut [Option<AggregateFilter>],
     aggregate_argument_metrics: &AggregateArgumentMetrics,
     aggregate_accumulator_metrics: &AggregateAccumulatorMetrics,
+    eval_ctx: &EvaluateCtx,
 ) -> Result<usize> {
     let mut allocated = 0usize;
 
@@ -523,7 +529,7 @@ fn aggregate_batch(
             let values = aggregate_argument_metrics.time(index, || {
                 let batch = match filter {
                     Some(filter) => {
-                        let selection = filter.evaluate(batch)?;
+                        let selection = filter.evaluate(batch, eval_ctx)?;
                         filter.selected_batch(batch, &selection)?
                     }
                     None => Some(Cow::Borrowed(batch)),
@@ -531,7 +537,7 @@ fn aggregate_batch(
                 arguments
                     .iter_mut()
                     .map(|argument| match &batch {
-                        Some(batch) => argument.evaluate(batch.as_ref()),
+                        Some(batch) => argument.evaluate(batch.as_ref(), eval_ctx),
                         None => Ok(argument.null_array(0)),
                     })
                     .collect::<Result<Vec<_>>>()
@@ -773,12 +779,13 @@ mod tests {
 
         // Execute partitions sequentially to make filter publication deterministic.
         collect_stream(aggregate.execute(0, Arc::clone(&context))?).await?;
-        assert_eq!(filter.current()?.to_string(), "true");
+        let run = context.evaluate_ctx();
+        assert_eq!(filter.current(&run)?.to_string(), "true");
 
         // Typed NULL bounds must recover so filtering resumes for every aggregate.
         collect_stream(aggregate.execute(1, context)?).await?;
         assert_eq!(
-            filter.current()?.to_string(),
+            filter.current(&run)?.to_string(),
             "a@0 < 1 OR a@0 > 8 OR b@1 < 5 OR b@1 > 7"
         );
         Ok(())

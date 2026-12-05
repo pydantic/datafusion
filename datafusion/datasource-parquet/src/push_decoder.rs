@@ -22,6 +22,7 @@
 //! The opener constructs both halves and hands the state off to
 //! [`PushDecoderStreamState::into_stream`] for consumption.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -176,6 +177,8 @@ pub(crate) struct RowGroupPruner {
     /// container-level pruning. Sourced from
     /// `datafusion.execution.parquet.max_in_list_size`.
     max_in_list_size: usize,
+    /// The context of the run whose dynamic filter values the pruner uses.
+    eval_ctx: EvaluateCtx,
 }
 
 impl RowGroupPruner {
@@ -186,9 +189,10 @@ impl RowGroupPruner {
         predicate_creation_errors: Count,
         predicate_evaluation_errors: Count,
         max_in_list_size: usize,
-    ) -> Self {
-        let tracking = DynamicFilterTracking::classify(&predicate);
-        Self {
+        eval_ctx: EvaluateCtx,
+    ) -> Result<Self> {
+        let tracking = DynamicFilterTracking::classify(&predicate, &eval_ctx)?;
+        Ok(Self {
             predicate,
             arrow_schema,
             parquet_metadata,
@@ -198,7 +202,8 @@ impl RowGroupPruner {
             predicate_creation_errors,
             predicate_evaluation_errors,
             max_in_list_size,
-        }
+            eval_ctx,
+        })
     }
 
     /// Returns `true` when the statistics for `row_group_indices` prove that
@@ -226,6 +231,7 @@ impl RowGroupPruner {
                 .with_file_schema(Arc::clone(&self.arrow_schema))
                 .with_error_counter(&self.predicate_creation_errors)
                 .with_max_in_list_size(self.max_in_list_size)
+                .with_evaluate_ctx(&self.eval_ctx)
                 .build(Arc::clone(&self.predicate));
             self.needs_initial_build = false;
         }
@@ -358,6 +364,7 @@ pub(crate) struct RowFilterContext {
     pub(crate) reorder_predicates: bool,
     pub(crate) file_metrics: ParquetFileMetrics,
     pub(crate) max_predicate_cache_size: Option<usize>,
+    pub(crate) eval_ctx: EvaluateCtx,
 }
 
 impl RowFilterContext {
@@ -371,6 +378,7 @@ impl RowFilterContext {
         reorder_predicates: bool,
         file_metrics: ParquetFileMetrics,
         max_predicate_cache_size: Option<usize>,
+        eval_ctx: EvaluateCtx,
     ) -> Option<Self> {
         match prebuild_row_filter_candidates(
             predicate,
@@ -382,6 +390,7 @@ impl RowFilterContext {
                 reorder_predicates,
                 file_metrics,
                 max_predicate_cache_size,
+                eval_ctx,
             }),
             Ok(None) => None,
             Err(e) => {
@@ -410,6 +419,7 @@ impl RowFilterContext {
             self.prebuilt.as_slice(),
             self.reorder_predicates,
             &self.file_metrics,
+            &self.eval_ctx,
         )
     }
 }
@@ -870,9 +880,7 @@ mod tests {
     use bytes::Bytes;
     use datafusion_common::ScalarValue;
     use datafusion_expr::Operator;
-    use datafusion_physical_expr::expressions::{
-        BinaryExpr, Column, DynamicFilterPhysicalExpr, lit,
-    };
+    use datafusion_physical_expr::expressions::{BinaryExpr, Column, lit};
     use datafusion_physical_plan::metrics::{ExecutionPlanMetricsSet, MetricBuilder};
     use datafusion_pruning::MAX_IN_LIST_SIZE;
     use parquet::arrow::ArrowWriter;
@@ -954,7 +962,9 @@ mod tests {
             creation,
             evaluation,
             MAX_IN_LIST_SIZE,
-        );
+            crate::test_util::test_ctx(),
+        )
+        .unwrap();
 
         // RG0 (0..1000) is entirely below threshold → fully prunable.
         assert!(pruner.should_prune(&[0]), "RG0 should be pruned");
@@ -974,10 +984,10 @@ mod tests {
     #[test]
     fn row_group_pruner_tracks_dynamic_filter_updates() {
         let (meta, schema) = build_three_rg_file();
-        let dynamic = Arc::new(DynamicFilterPhysicalExpr::new(
+        let dynamic = crate::test_util::test_dynamic_filter(
             vec![Arc::new(Column::new("v", 0))],
             gt_predicate(500),
-        ));
+        );
         let (creation, evaluation) = pruner_error_counters();
         let mut pruner = RowGroupPruner::new(
             Arc::clone(&dynamic) as Arc<dyn PhysicalExpr>,
@@ -986,7 +996,9 @@ mod tests {
             creation,
             evaluation,
             MAX_IN_LIST_SIZE,
-        );
+            crate::test_util::test_ctx(),
+        )
+        .unwrap();
 
         // Initial threshold 500 → only the lower half of RG0 fails, so RG0
         // (0..1000) straddles the threshold and stays alive.
@@ -996,7 +1008,7 @@ mod tests {
         // Tighten the threshold via the dynamic filter — TopK fills its
         // heap and updates the threshold to 2500.
         dynamic
-            .update(gt_predicate(2500))
+            .update(&crate::test_util::test_ctx(), gt_predicate(2500))
             .expect("update threshold");
 
         // After the update the pruner must rebuild its `PruningPredicate`
@@ -1032,7 +1044,9 @@ mod tests {
             creation,
             evaluation,
             MAX_IN_LIST_SIZE,
-        );
+            crate::test_util::test_ctx(),
+        )
+        .unwrap();
         // No pruning predicate could be built → conservatively keep RGs.
         assert!(!pruner.should_prune(&[0]));
         assert!(!pruner.should_prune(&[1]));

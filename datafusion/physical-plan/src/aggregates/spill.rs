@@ -312,6 +312,7 @@ impl AggregateSpill {
             .with_reservation(merge_reservation)
             .with_replay_headroom()
             .with_intermediate_merge_sizing(Some(min_spill_batch_rows))
+            .with_evaluate_ctx(context.evaluate_ctx())
             .build()?;
         // A merged batch references the whole data buffers of the spilled
         // batches its rows come from, and can hold all their dictionary
