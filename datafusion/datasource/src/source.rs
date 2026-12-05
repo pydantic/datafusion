@@ -9,6 +9,8 @@ use std::fmt;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
+use datafusion_physical_expr_common::evaluate_ctx::RunStateKey;
+
 use datafusion_physical_expr::projection::ProjectionExprs;
 use datafusion_physical_plan::execution_plan::{
     Boundedness, EmissionType, SchedulingType,
@@ -357,16 +359,10 @@ pub struct DataSourceExec {
     ///
     /// Each run keeps the state shared across the partitions of this node,
     /// created by [`DataSource::create_sibling_state`] and then passed to
-    /// [`DataSource::open_with_args`], under the address of this allocation.
-    /// Copies of the node share it.
-    execution_state: Arc<ExecutionStateKey>,
+    /// [`DataSource::open_with_args`], under this key. Copies of the node
+    /// share it.
+    execution_state: RunStateKey,
 }
-
-/// The allocation whose address keys the per-run state of a
-/// [`DataSourceExec`]. It is not zero sized, so every allocation has its own
-/// address.
-#[derive(Debug, Default)]
-struct ExecutionStateKey(#[expect(dead_code)] u8);
 
 /// The sibling state of one run of a [`DataSourceExec`].
 struct SiblingState(Option<Arc<dyn Any + Send + Sync>>);
@@ -453,7 +449,7 @@ impl ExecutionPlan for DataSourceExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let key = Arc::as_ptr(&self.execution_state) as usize as u64;
+        let key = self.execution_state.get();
         let shared_state = context
             .run_state()
             .get_or_insert_with(key, || {
@@ -508,7 +504,7 @@ impl ExecutionPlan for DataSourceExec {
     fn with_fetch(&self, limit: Option<usize>) -> Option<Arc<dyn ExecutionPlan>> {
         let data_source = self.data_source.with_fetch(limit)?;
         let cache = Arc::clone(&self.cache);
-        let execution_state = Arc::new(ExecutionStateKey::default());
+        let execution_state = RunStateKey::new();
 
         Some(Arc::new(Self {
             data_source,
@@ -598,7 +594,7 @@ impl ExecutionPlan for DataSourceExec {
 
     fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
         let mut new_exec = Arc::unwrap_or_clone(self);
-        new_exec.execution_state = Arc::new(ExecutionStateKey::default());
+        new_exec.execution_state = RunStateKey::new();
         Ok(Arc::new(new_exec))
     }
 
@@ -638,7 +634,7 @@ impl DataSourceExec {
         Self {
             data_source,
             cache: Arc::new(cache),
-            execution_state: Arc::new(ExecutionStateKey::default()),
+            execution_state: RunStateKey::new(),
         }
     }
 
@@ -650,7 +646,7 @@ impl DataSourceExec {
     pub fn with_data_source(mut self, data_source: Arc<dyn DataSource>) -> Self {
         self.cache = Arc::new(Self::compute_properties(&data_source));
         self.data_source = data_source;
-        self.execution_state = Arc::new(ExecutionStateKey::default());
+        self.execution_state = RunStateKey::new();
         self
     }
 

@@ -75,6 +75,48 @@ impl RunState {
     }
 }
 
+/// A process-wide unique key for the per-run state of a plan node.
+///
+/// A plan node stores the key and keeps it in its copies. Each run then keeps
+/// the node's state in its [`RunState`] under [`Self::get`]. Entries of
+/// different types never collide, so every node type shares the key space.
+///
+/// `Debug` omits the value, so the `Debug` output of two equal plans does not
+/// depend on when they were created.
+///
+/// ```
+/// # use datafusion_physical_expr_common::evaluate_ctx::RunStateKey;
+/// assert_ne!(RunStateKey::new().get(), RunStateKey::new().get());
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunStateKey(u64);
+
+impl RunStateKey {
+    /// Returns a new key.
+    pub fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Returns the key's value.
+    pub fn get(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for RunStateKey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for RunStateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RunStateKey")
+    }
+}
+
 impl fmt::Debug for RunState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut ids: Vec<u64> = self.entries.lock().keys().map(|(_, id)| *id).collect();
