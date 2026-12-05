@@ -198,7 +198,7 @@ impl AggregateStreamInner {
         // but only if any bound actually changed.
         if bounds_changed {
             let predicate = self.build_dynamic_filter_from_accumulator_bounds()?;
-            filter_state.filter.update(predicate)?;
+            filter_state.filter.update(&self.eval_ctx, predicate)?;
         }
 
         Ok(())
@@ -352,10 +352,10 @@ impl AggregateStream {
         // 1. AggregateExec did the check and ensure it supports the dynamic filter
         //    (its dynamic_filter field will be Some(..))
         // 2. Aggregate dynamic filter is enabled from the config
-        let mut maybe_dynamic_filter = match agg.dynamic_filter.as_ref() {
-            Some(filter) => Some(Arc::clone(filter)),
-            _ => None,
-        };
+        let mut maybe_dynamic_filter = agg
+            .dynamic_filter
+            .as_ref()
+            .map(|filter| filter.for_run(&context.evaluate_ctx()));
 
         if !context
             .session_config()
@@ -779,12 +779,13 @@ mod tests {
 
         // Execute partitions sequentially to make filter publication deterministic.
         collect_stream(aggregate.execute(0, Arc::clone(&context))?).await?;
-        assert_eq!(filter.current()?.to_string(), "true");
+        let run = context.evaluate_ctx();
+        assert_eq!(filter.current(&run)?.to_string(), "true");
 
         // Typed NULL bounds must recover so filtering resumes for every aggregate.
         collect_stream(aggregate.execute(1, context)?).await?;
         assert_eq!(
-            filter.current()?.to_string(),
+            filter.current(&run)?.to_string(),
             "a@0 < 1 OR a@0 > 8 OR b@1 < 5 OR b@1 > 7"
         );
         Ok(())

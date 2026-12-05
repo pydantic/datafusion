@@ -43,6 +43,7 @@ pub struct TestOpener {
     batch_size: Option<usize>,
     projection: Option<ProjectionExprs>,
     predicate: Option<Arc<dyn PhysicalExpr>>,
+    eval_ctx: EvaluateCtx,
 }
 
 impl FileOpener for TestOpener {
@@ -66,7 +67,7 @@ impl FileOpener for TestOpener {
         let mut new_batches = Vec::new();
         for batch in batches {
             let batch = if let Some(predicate) = &self.predicate {
-                batch_filter(&batch, predicate, EvaluateCtx::empty())?
+                batch_filter(&batch, predicate, &self.eval_ctx)?
             } else {
                 batch
             };
@@ -98,6 +99,7 @@ pub struct TestSource {
     metrics: ExecutionPlanMetricsSet,
     projection: Option<ProjectionExprs>,
     table_schema: datafusion_datasource::TableSchema,
+    eval_ctx: EvaluateCtx,
 }
 
 impl TestSource {
@@ -111,6 +113,7 @@ impl TestSource {
             batch_size: None,
             projection: None,
             table_schema,
+            eval_ctx: EvaluateCtx::new(),
         }
     }
 }
@@ -127,6 +130,14 @@ impl FileSource for TestSource {
             batch_size: self.batch_size,
             projection: self.projection.clone(),
             predicate: self.predicate.clone(),
+            eval_ctx: self.eval_ctx.clone(),
+        }))
+    }
+
+    fn with_evaluate_ctx(&self, ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
+        Some(Arc::new(TestSource {
+            eval_ctx: ctx.clone(),
+            ..self.clone()
         }))
     }
 

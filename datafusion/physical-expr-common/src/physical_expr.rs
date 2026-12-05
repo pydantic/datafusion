@@ -422,9 +422,11 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
     /// and send it across the wire to a remote executor may want to call this method after
     /// every batch on the source side and broadcast / update the current snapshot to the remote executor.
     ///
+    /// `ctx` selects the run whose state the snapshot captures.
+    ///
     /// Note for implementers: this method should *not* handle recursion.
     /// Recursion is handled in [`snapshot_physical_expr`].
-    fn snapshot(&self) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+    fn snapshot(&self, _ctx: &EvaluateCtx) -> Result<Option<Arc<dyn PhysicalExpr>>> {
         // By default, we return None to indicate that this PhysicalExpr does not
         // have any dynamic references or state.
         // This is a safe default behavior.
@@ -439,8 +441,8 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
     /// Static expressions that do not change over time should return 0, as does the default implementation.
     /// You should not call this method directly as it does not handle recursion.
     /// Instead use [`snapshot_generation`] to handle recursion and capture the
-    /// full state of the `PhysicalExpr`.
-    fn snapshot_generation(&self) -> u64 {
+    /// full state of the `PhysicalExpr`. `ctx` selects the run.
+    fn snapshot_generation(&self, _ctx: &EvaluateCtx) -> u64 {
         // By default, we return 0 to indicate that this PhysicalExpr does not
         // have any dynamic references or state.
         // Since the recursive algorithm XORs the generations of all children the overall
@@ -988,8 +990,9 @@ pub fn fmt_sql(expr: &dyn PhysicalExpr) -> impl Display + '_ {
 /// returns itself.
 pub fn snapshot_physical_expr(
     expr: Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
 ) -> Result<Arc<dyn PhysicalExpr>> {
-    snapshot_physical_expr_opt(expr).data()
+    snapshot_physical_expr_opt(expr, ctx).data()
 }
 
 /// Take a snapshot of the given `PhysicalExpr` if it is dynamic.
@@ -1007,9 +1010,10 @@ pub fn snapshot_physical_expr(
 /// along with the resulting `PhysicalExpr`.
 pub fn snapshot_physical_expr_opt(
     expr: Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
 ) -> Result<Transformed<Arc<dyn PhysicalExpr>>> {
     expr.transform_up(|e| {
-        if let Some(snapshot) = e.snapshot()? {
+        if let Some(snapshot) = e.snapshot(ctx)? {
             Ok(Transformed::yes(snapshot))
         } else {
             Ok(Transformed::no(Arc::clone(&e)))
@@ -1025,11 +1029,11 @@ pub fn snapshot_physical_expr_opt(
 ///
 /// This algorithm will not produce collisions as long as the structure of the
 /// `PhysicalExpr` does not change and no `PhysicalExpr` decrements its own generation.
-pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>) -> u64 {
+pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>, ctx: &EvaluateCtx) -> u64 {
     let mut generation = 0u64;
     expr.apply(|e| {
         // Add the current generation of the `PhysicalExpr` to our global generation.
-        generation = generation.wrapping_add(e.snapshot_generation());
+        generation = generation.wrapping_add(e.snapshot_generation(ctx));
         Ok(TreeNodeRecursion::Continue)
     })
     .expect("this traversal is infallible");
@@ -1043,12 +1047,12 @@ pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>) -> u64 {
 #[deprecated(
     since = "55.0.0",
     note = "Downcast to `DynamicFilterPhysicalExpr`, or use \
-    `DynamicFilterTracking::classify(expr).contains_dynamic_filter()` from \
+    `DynamicFilterTracking::classify(expr, ctx)?.contains_dynamic_filter()` from \
     `datafusion_physical_expr`"
 )]
 pub fn is_dynamic_physical_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     // If the generation is non-zero, then this `PhysicalExpr` is dynamic.
-    snapshot_generation(expr) != 0
+    snapshot_generation(expr, EvaluateCtx::empty()) != 0
 }
 
 /// Returns true if the expression is volatile, i.e. whether it can return different

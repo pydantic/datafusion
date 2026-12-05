@@ -65,10 +65,9 @@ use std::vec;
 
 /// Create a [`DynamicFilterPhysicalExpr`] with child column expression "a" @ index 0.
 fn make_dynamic_filter() -> Arc<dyn PhysicalExpr> {
-    Arc::new(DynamicFilterPhysicalExpr::new(
-        vec![Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>],
-        lit(true),
-    )) as Arc<dyn PhysicalExpr>
+    Arc::new(DynamicFilterPhysicalExpr::new(vec![
+        Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>,
+    ])) as Arc<dyn PhysicalExpr>
 }
 
 /// Update a [`DynamicFilterPhysicalExpr`]'s children to support child schema "b" @ 0, "a" @ 1.
@@ -227,23 +226,33 @@ fn assert_dynamic_filter_update_is_visible(
         .downcast_ref::<DynamicFilterPhysicalExpr>()
         .expect("Expected dynamic filter");
 
-    // Sanity check that the filters have the same generation.
-    let original_generation = left_filter.snapshot_generation();
-    assert_eq!(original_generation, right_filter.snapshot_generation(),);
+    // Both copies share the expression id, so they share the slot of a run.
+    let run = TaskContext::default().evaluate_ctx();
+    let original_generation = left_filter.snapshot_generation(&run);
+    assert_eq!(original_generation, right_filter.snapshot_generation(&run));
 
-    left_filter.update(lit(123_i64))?;
+    left_filter.update(&run, lit(123_i64))?;
 
     // Assert that both generations updated.
-    assert_eq!(original_generation + 1, right_filter.snapshot_generation(),);
     assert_eq!(
-        left_filter.snapshot_generation(),
-        right_filter.snapshot_generation(),
+        original_generation + 1,
+        right_filter.snapshot_generation(&run)
+    );
+    assert_eq!(
+        left_filter.snapshot_generation(&run),
+        right_filter.snapshot_generation(&run),
     );
 
     // Ensure both filters have the updated expr.
     let expected_current = r#"Literal { value: Int64(123), field: Field { name: "lit", data_type: Int64 } }"#;
-    assert_eq!(expected_current, format!("{:?}", left_filter.current()?));
-    assert_eq!(expected_current, format!("{:?}", right_filter.current()?));
+    assert_eq!(
+        expected_current,
+        format!("{:?}", left_filter.current(&run)?)
+    );
+    assert_eq!(
+        expected_current,
+        format!("{:?}", right_filter.current(&run)?)
+    );
 
     Ok(())
 }
@@ -873,10 +882,10 @@ fn test_custom_node_with_dynamic_filter_dedup_roundtrip() -> Result<()> {
     //
     // The same dynamic filter expression is saved in both the FilterExec and CustomExecWithExprs.
     let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
-    let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-        vec![Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>],
-        lit(true),
-    ));
+    let dynamic_filter =
+        Arc::new(DynamicFilterPhysicalExpr::new(vec![
+            Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>,
+        ]));
     let dynamic_filter_expr: Arc<dyn PhysicalExpr> = dynamic_filter;
 
     let empty = Arc::new(EmptyExec::new(Arc::clone(&schema)));

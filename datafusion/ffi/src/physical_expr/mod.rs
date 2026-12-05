@@ -367,14 +367,15 @@ unsafe extern "C" fn snapshot_fn_wrapper(
 ) -> FFI_Result<FFI_Option<FFI_PhysicalExpr>> {
     let expr = expr.inner();
     sresult!(
-        expr.snapshot()
+        // FFI follow-up: the C ABI cannot carry the run state.
+        expr.snapshot(EvaluateCtx::empty())
             .map(|snapshot| snapshot.map(FFI_PhysicalExpr::from).into())
     )
 }
 
 unsafe extern "C" fn snapshot_generation_fn_wrapper(expr: &FFI_PhysicalExpr) -> u64 {
     let expr = expr.inner();
-    expr.snapshot_generation()
+    expr.snapshot_generation(EvaluateCtx::empty())
 }
 
 unsafe extern "C" fn is_volatile_node_fn_wrapper(expr: &FFI_PhysicalExpr) -> bool {
@@ -713,7 +714,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         }
     }
 
-    fn snapshot(&self) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+    fn snapshot(&self, _ctx: &EvaluateCtx) -> Result<Option<Arc<dyn PhysicalExpr>>> {
         unsafe {
             let result = df_result!((self.expr.snapshot)(&self.expr))?;
             Ok(result
@@ -722,7 +723,7 @@ impl PhysicalExpr for ForeignPhysicalExpr {
         }
     }
 
-    fn snapshot_generation(&self) -> u64 {
+    fn snapshot_generation(&self, _ctx: &EvaluateCtx) -> u64 {
         unsafe { (self.expr.snapshot_generation)(&self.expr) }
     }
 
@@ -768,7 +769,7 @@ mod tests {
     #[expect(deprecated)]
     use datafusion_expr::statistics::Distribution;
     use datafusion_physical_expr::expressions::{
-        Column, DynamicFilterPhysicalExpr, NegativeExpr, NotExpr, lit,
+        Column, DynamicFilterPhysicalExpr, NegativeExpr, NotExpr,
     };
     use datafusion_physical_expr_common::physical_expr::{PhysicalExpr, fmt_sql};
 
@@ -786,7 +787,7 @@ mod tests {
 
     #[test]
     fn ffi_physical_expr_expression_id() {
-        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)));
+        let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![]));
         let expected_id = dynamic_filter
             .expression_id()
             .expect("dynamic filters always have an expression ID");
@@ -994,13 +995,14 @@ mod tests {
     fn ffi_physical_expr_snapshots() -> Result<(), DataFusionError> {
         let (original, foreign_expr) = create_test_expr();
 
-        let left = original.snapshot()?;
-        let right = foreign_expr.snapshot()?;
+        let ctx = EvaluateCtx::empty();
+        let left = original.snapshot(ctx)?;
+        let right = foreign_expr.snapshot(ctx)?;
         assert_eq!(left, right);
 
         assert_eq!(
-            original.snapshot_generation(),
-            foreign_expr.snapshot_generation()
+            original.snapshot_generation(ctx),
+            foreign_expr.snapshot_generation(ctx)
         );
 
         Ok(())

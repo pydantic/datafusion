@@ -99,10 +99,17 @@ fn buffer_addresses(arrays: &[ArrayRef]) -> Vec<usize> {
 }
 
 async fn run(join: &HashJoinExec) -> Result<Vec<RecordBatch>> {
+    run_in(join, &Arc::new(TaskContext::default())).await
+}
+
+/// Runs every partition of `join` in the run of `task_ctx`.
+async fn run_in(
+    join: &HashJoinExec,
+    task_ctx: &Arc<TaskContext>,
+) -> Result<Vec<RecordBatch>> {
     let partitions = (0..join.properties().output_partitioning().partition_count()).map(
         |partition| async move {
-            common::collect(join.execute(partition, Arc::new(TaskContext::default()))?)
-                .await
+            common::collect(join.execute(partition, Arc::clone(task_ctx))?).await
         },
     );
     Ok(futures::future::try_join_all(partitions)
@@ -120,10 +127,7 @@ fn with_probe_filter(join: HashJoinExec) -> Result<HashJoinExec> {
     )?);
     join.builder()
         .with_new_children(vec![Arc::clone(join.left()), probe])?
-        .with_dynamic_filter(Some(HashJoinExecDynamicFilter {
-            filter,
-            build_accumulator: OnceLock::new(),
-        }))
+        .with_dynamic_filter(Some(HashJoinExecDynamicFilter { filter }))
         .build()
 }
 
@@ -405,12 +409,17 @@ async fn prepared_build_reuses_data_with_independent_dynamic_filters() -> Result
     drop(cancelled);
     assert_eq!(pool.reserved(), bytes);
     let start = Arc::new(tokio::sync::Barrier::new(plans.len()));
-    let tasks = plans.iter().map(|plan| {
+    let task_ctxs: Vec<_> = plans
+        .iter()
+        .map(|_| Arc::new(TaskContext::default()))
+        .collect();
+    let tasks = plans.iter().zip(&task_ctxs).map(|(plan, task_ctx)| {
         let plan = Arc::clone(plan);
+        let task_ctx = Arc::clone(task_ctx);
         let start = Arc::clone(&start);
         SpawnedTask::spawn(async move {
             start.wait().await;
-            run(&plan).await
+            run_in(&plan, &task_ctx).await
         })
     });
     let output = futures::future::join_all(tasks)
@@ -430,7 +439,11 @@ async fn prepared_build_reuses_data_with_independent_dynamic_filters() -> Result
         );
         assert_eq!(metrics.output_rows(), Some(1));
         let dynamic = plan.dynamic_filter.as_ref().unwrap();
-        assert!(futures::poll!(Box::pin(dynamic.filter.wait_complete())).is_ready());
+        assert!(
+            dynamic
+                .filter
+                .is_complete(&task_ctxs[index].evaluate_ctx())?
+        );
     }
     assert_eq!(pool.reserved(), bytes);
     drop(plans);
@@ -956,11 +969,13 @@ async fn prepared_byte_keys_use_hash_membership() -> Result<()> {
             .builder()
             .with_prepared_build(prepared)
             .build()?;
-        let output = run(&task).await?;
+        let task_ctx = Arc::new(TaskContext::default());
+        let output = run_in(&task, &task_ctx).await?;
         assert_eq!(output.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
         let filter = &task.dynamic_filter.as_ref().unwrap().filter;
-        assert!(futures::poll!(Box::pin(filter.wait_complete())).is_ready());
+        assert!(filter.is_complete(&task_ctx.evaluate_ctx())?);
         drop(task);
+        drop(task_ctx);
         assert_eq!(pool.reserved(), 0);
     }
     Ok(())

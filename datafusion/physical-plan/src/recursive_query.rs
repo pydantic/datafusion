@@ -368,8 +368,9 @@ impl RecursiveQueryStream {
         let partition = 0;
 
         let recursive_plan = reset_plan_states(Arc::clone(&self.recursive_term))?;
-        self.recursive_stream =
-            Some(recursive_plan.execute(partition, Arc::clone(&self.task_context))?);
+        self.recursive_stream = Some(
+            recursive_plan.execute(partition, Arc::new(self.task_context.new_run()))?,
+        );
         self.poll_next(cx)
     }
 }

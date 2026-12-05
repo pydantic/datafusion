@@ -6,7 +6,7 @@
 // TODO: include the link to the Dynamic Filter blog post.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::ExecutionPlan;
 use crate::ExecutionPlanProperties;
@@ -41,6 +41,7 @@ use datafusion_physical_expr::{
     PhysicalExpr, PhysicalExprRef, RangePartitioning, ScalarFunctionExpr,
 };
 
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -283,6 +284,9 @@ pub(crate) struct SharedBuildAccumulator {
     completion_notify: Notify,
     /// Dynamic filter for pushdown to probe side
     dynamic_filter: Arc<DynamicFilterPhysicalExpr>,
+    /// The run whose filter value this accumulator publishes. The run state
+    /// owns this accumulator, so a strong reference would be a cycle.
+    run_state: Weak<RunState>,
     /// Right side join expressions needed for creating filter expressions
     on_right: Vec<PhysicalExprRef>,
     /// Random state for partitioning (RepartitionExec's hash function with 0,0,0,0 seeds)
@@ -423,6 +427,7 @@ impl SharedBuildAccumulator {
         left_child: &dyn ExecutionPlan,
         right_child: &dyn ExecutionPlan,
         dynamic_filter: Arc<DynamicFilterPhysicalExpr>,
+        run_state: Weak<RunState>,
         on_right: Vec<PhysicalExprRef>,
         repartition_random_state: SeededRandomState,
         null_equality: NullEquality,
@@ -479,6 +484,7 @@ impl SharedBuildAccumulator {
             }),
             completion_notify: Notify::new(),
             dynamic_filter,
+            run_state,
             on_right,
             repartition_random_state,
             probe_schema: right_child.schema(),
@@ -606,6 +612,15 @@ impl SharedBuildAccumulator {
         }
     }
 
+    /// The context of the run. Without a live run state, filter updates
+    /// become no-ops.
+    fn eval_ctx(&self) -> EvaluateCtx {
+        match self.run_state.upgrade() {
+            Some(run_state) => EvaluateCtx::new().with_run_state(run_state),
+            None => EvaluateCtx::new(),
+        }
+    }
+
     fn take_finalize_input_if_ready(
         &self,
         guard: &mut AccumulatorState,
@@ -637,7 +652,9 @@ impl SharedBuildAccumulator {
 
     fn finish(&self, finalize_input: FinalizeInput) {
         let result = self.build_filter(finalize_input).map_err(Arc::new);
-        self.dynamic_filter.mark_complete();
+        // `finish` runs once per run and its result is already final, so a
+        // failed notification cannot be reported anywhere else.
+        let _ = self.dynamic_filter.mark_complete(&self.eval_ctx());
 
         let mut guard = self.inner.lock();
         guard.completion = CompletionState::Ready(result);
@@ -694,6 +711,7 @@ impl SharedBuildAccumulator {
                     combine_membership_and_bounds(membership_expr, bounds_expr)
                 {
                     self.dynamic_filter.update(
+                        &self.eval_ctx(),
                         self.preserve_probe_nulls(filter_expr, keys_have_null)?,
                     )?;
                 }
@@ -764,8 +782,10 @@ impl SharedBuildAccumulator {
                 self.merged_membership_filter(&members, merged_bounds, num_partitions)?
             }
         };
-        self.dynamic_filter
-            .update(self.preserve_probe_nulls(filter_expr, keys_have_null)?)
+        self.dynamic_filter.update(
+            &self.eval_ctx(),
+            self.preserve_probe_nulls(filter_expr, keys_have_null)?,
+        )
     }
 
     /// `members` holds each non-empty partition's id, strategy (an IN list, a
@@ -974,6 +994,15 @@ impl fmt::Debug for SharedBuildAccumulator {
     }
 }
 
+/// A run state that lives for the whole test process, so accumulators built
+/// by tests can hold a weak reference to it.
+#[cfg(test)]
+fn test_run_state() -> Weak<RunState> {
+    static RUN_STATE: std::sync::LazyLock<Arc<RunState>> =
+        std::sync::LazyLock::new(|| Arc::new(RunState::new()));
+    Arc::downgrade(&RUN_STATE)
+}
+
 #[cfg(test)]
 pub(super) fn make_partitioned_accumulator_for_test(
     num_partitions: usize,
@@ -983,7 +1012,7 @@ pub(super) fn make_partitioned_accumulator_for_test(
         DataType::Int32,
         false,
     )]));
-    let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)));
+    let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![]));
     SharedBuildAccumulator {
         inner: Mutex::new(AccumulatorState {
             data: AccumulatedBuildData::Partitioned {
@@ -994,6 +1023,7 @@ pub(super) fn make_partitioned_accumulator_for_test(
         }),
         completion_notify: Notify::new(),
         dynamic_filter,
+        run_state: test_run_state(),
         on_right: vec![],
         repartition_random_state: SeededRandomState::with_seed(1),
         probe_schema,
@@ -1047,7 +1077,7 @@ mod tests {
     fn test_dynamic_filter(
         on_right: &[PhysicalExprRef],
     ) -> Arc<DynamicFilterPhysicalExpr> {
-        Arc::new(DynamicFilterPhysicalExpr::new(on_right.to_vec(), lit(true)))
+        Arc::new(DynamicFilterPhysicalExpr::new(on_right.to_vec()))
     }
 
     fn make_accumulator_for_test(
@@ -1062,6 +1092,7 @@ mod tests {
             }),
             completion_notify: Notify::new(),
             dynamic_filter,
+            run_state: test_run_state(),
             on_right,
             repartition_random_state: SeededRandomState::with_seed(1),
             probe_schema: test_probe_schema(),
@@ -1121,7 +1152,7 @@ mod tests {
 
     fn current_expr(acc: &SharedBuildAccumulator) -> PhysicalExprRef {
         acc.dynamic_filter
-            .current()
+            .current(&acc.eval_ctx())
             .expect("dynamic filter current expression should be available")
     }
 
@@ -1219,7 +1250,7 @@ mod tests {
     #[test]
     fn collect_left_empty_build_data_does_not_update_filter() {
         let acc = make_collect_left_accumulator_for_test();
-        let initial_generation = acc.dynamic_filter.snapshot_generation();
+        let initial_generation = acc.dynamic_filter.snapshot_generation(&acc.eval_ctx());
 
         acc.build_filter(FinalizeInput::CollectLeft(reported(
             PushdownStrategy::Empty,
@@ -1228,7 +1259,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            acc.dynamic_filter.snapshot_generation(),
+            acc.dynamic_filter.snapshot_generation(&acc.eval_ctx()),
             initial_generation,
             "empty CollectLeft input must not update with a no-op filter"
         );
@@ -1372,7 +1403,7 @@ mod tests {
         )
         .unwrap();
         let matched = current_expr(acc)
-            .evaluate(&probe, datafusion_physical_expr::EvaluateCtx::empty())
+            .evaluate(&probe, &acc.eval_ctx())
             .unwrap()
             .into_array(keys.len())
             .unwrap();
@@ -1593,7 +1624,7 @@ mod tests {
             ]))],
         )?;
         let result = expr
-            .evaluate(&batch, datafusion_physical_expr::EvaluateCtx::empty())?
+            .evaluate(&batch, EvaluateCtx::empty())?
             .into_array(batch.num_rows())?;
         let result = result
             .as_any()
@@ -1680,7 +1711,8 @@ mod tests {
                 completion: CompletionState::Pending,
             }),
             completion_notify: Notify::new(),
-            dynamic_filter: Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true))),
+            dynamic_filter: Arc::new(DynamicFilterPhysicalExpr::new(vec![])),
+            run_state: test_run_state(),
             on_right,
             repartition_random_state: SeededRandomState::with_seed(1),
             probe_schema,
@@ -1892,6 +1924,7 @@ mod tests {
                 }),
                 completion_notify: Notify::new(),
                 dynamic_filter,
+                run_state: test_run_state(),
                 on_right,
                 repartition_random_state: SeededRandomState::with_seed(1),
                 probe_schema: Arc::new(Schema::new(fields)),

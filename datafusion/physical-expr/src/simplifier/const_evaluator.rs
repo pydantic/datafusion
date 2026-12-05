@@ -81,6 +81,7 @@ pub fn simplify_const_expr(
 pub(crate) fn simplify_const_expr_immediate(
     expr: Arc<dyn PhysicalExpr>,
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
 ) -> Result<Transformed<Arc<dyn PhysicalExpr>>> {
     // Already a literal - nothing to do
     if expr.is::<Literal>() {
@@ -120,7 +121,7 @@ pub(crate) fn simplify_const_expr_immediate(
     }
 
     // Evaluate the expression
-    match expr.evaluate(batch, EvaluateCtx::empty()) {
+    match expr.evaluate(batch, ctx) {
         Ok(ColumnarValue::Scalar(scalar)) => {
             Ok(Transformed::yes(Arc::new(Literal::new(scalar))))
         }

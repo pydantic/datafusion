@@ -2413,7 +2413,7 @@ mod tests {
     fn test_dynamic_expression_invariants() -> Result<()> {
         let schema = Arc::new(Schema::empty());
         let dynamic: Arc<dyn PhysicalExpr> =
-            Arc::new(DynamicFilterPhysicalExpr::new(vec![], lit(true)));
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![]));
         let valid = EmptyExec::new(Arc::clone(&schema))
             .with_dynamic_expressions(vec![Arc::clone(&dynamic)]);
         check_default_invariants(&valid, InvariantLevel::Always)?;

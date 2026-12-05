@@ -905,6 +905,7 @@ impl ParquetMorselizer {
                     p,
                     &stats_constants,
                     self.table_schema.table_schema(),
+                    &self.eval_ctx,
                 )
             });
         let stats_constant_columns_in_predicate = match stats_prove_unsatisfiable {
@@ -948,14 +949,19 @@ impl ParquetMorselizer {
         // filter that can prune via partition-value folding) and returns `None`
         // otherwise. For a static predicate the pruner's tracker reports no
         // changes, so it runs once and adds no ongoing cost.
-        let file_pruner = predicate.as_ref().and_then(|p| {
-            FilePruner::try_new(
-                Arc::clone(p),
-                &logical_file_schema,
-                &partitioned_file,
-                predicate_creation_errors.clone(),
-            )
-        });
+        let file_pruner = predicate
+            .as_ref()
+            .map(|p| {
+                FilePruner::try_new(
+                    Arc::clone(p),
+                    &logical_file_schema,
+                    &partitioned_file,
+                    predicate_creation_errors.clone(),
+                    &self.eval_ctx,
+                )
+            })
+            .transpose()?
+            .flatten();
 
         let byte_progress = ByteProgress::new(
             partitioned_file.effective_size(),
@@ -1202,7 +1208,8 @@ impl MetadataLoadedParquetOpen {
                 Arc::clone(&logical_for_rewrite),
                 Arc::clone(&physical_for_rewrite),
             )?;
-            let simplifier = PhysicalExprSimplifier::new(&physical_for_rewrite);
+            let simplifier = PhysicalExprSimplifier::new(&physical_for_rewrite)
+                .with_evaluate_ctx(&prepared.eval_ctx);
             prepared.predicate = prepared
                 .predicate
                 .map(|p| simplifier.simplify(rewriter.rewrite(p)?))
@@ -1237,6 +1244,7 @@ impl MetadataLoadedParquetOpen {
             &physical_file_schema,
             &prepared.predicate_creation_errors,
             prepared.max_in_list_size,
+            &prepared.eval_ctx,
         );
 
         // Only build page pruning predicate if page index is enabled
@@ -1246,6 +1254,7 @@ impl MetadataLoadedParquetOpen {
                     predicate,
                     &physical_file_schema,
                     prepared.max_in_list_size,
+                    &prepared.eval_ctx,
                 );
                 (p.filter_number() > 0).then_some(p)
             })
@@ -1775,7 +1784,8 @@ impl RowGroupsPrunedParquetOpen {
             let pruner_eligible = runtime_pruning_eligible(
                 prepared.predicate.as_ref(),
                 prepared_access_plan.row_groups.len(),
-            );
+                &prepared.eval_ctx,
+            )?;
             // Move selections into the decoder, retaining only the metadata
             // needed for pruning, filter toggles, and byte accounting. Only a
             // pruning rebuild reads `RgPlanEntry::selection`, so a scan
@@ -1901,7 +1911,8 @@ impl RowGroupsPrunedParquetOpen {
                 prepared.predicate_creation_errors.clone(),
                 prepared.file_metrics.predicate_evaluation_errors.clone(),
                 prepared.max_in_list_size,
-            )),
+                prepared.eval_ctx.clone(),
+            )?),
             _ => None,
         };
         let row_groups_pruned_dynamic = prepared
@@ -1982,13 +1993,17 @@ fn stats_alone_unsatisfiable(
     predicate: &Arc<dyn PhysicalExpr>,
     stats_constants: &ConstantColumns,
     schema: &Schema,
+    ctx: &EvaluateCtx,
 ) -> bool {
     let Ok(substituted) =
         replace_columns_with_literals(Arc::clone(predicate), stats_constants)
     else {
         return false;
     };
-    let Ok(simplified) = PhysicalExprSimplifier::new(schema).simplify(substituted) else {
+    let Ok(simplified) = PhysicalExprSimplifier::new(schema)
+        .with_evaluate_ctx(ctx)
+        .simplify(substituted)
+    else {
         return false;
     };
     simplified.downcast_ref::<Literal>().is_some_and(|l| {
@@ -2105,11 +2120,13 @@ pub(crate) fn build_page_pruning_predicate(
     predicate: &Arc<dyn PhysicalExpr>,
     file_schema: &SchemaRef,
     max_in_list_size: usize,
+    ctx: &EvaluateCtx,
 ) -> Arc<PagePruningAccessPlanFilter> {
     Arc::new(PagePruningAccessPlanFilter::new_with_max_in_list_size(
         predicate,
         file_schema,
         max_in_list_size,
+        ctx,
     ))
 }
 
@@ -2118,12 +2135,14 @@ pub(crate) fn build_pruning_predicates(
     file_schema: &SchemaRef,
     predicate_creation_errors: &Count,
     max_in_list_size: usize,
+    ctx: &EvaluateCtx,
 ) -> Option<Arc<PruningPredicate>> {
     let predicate = predicate.as_ref()?;
     PruningPredicateBuilder::new()
         .with_file_schema(Arc::clone(file_schema))
         .with_error_counter(predicate_creation_errors)
         .with_max_in_list_size(max_in_list_size)
+        .with_evaluate_ctx(ctx)
         .build(Arc::clone(predicate))
 }
 
@@ -2172,14 +2191,15 @@ async fn load_page_index<T: AsyncFileReader>(
 fn runtime_pruning_eligible(
     predicate: Option<&Arc<dyn PhysicalExpr>>,
     row_group_count: usize,
-) -> bool {
-    row_group_count > 1
-        && predicate.is_some_and(|predicate| {
-            matches!(
-                DynamicFilterTracking::classify(predicate),
-                DynamicFilterTracking::Watching(_)
-            )
-        })
+    ctx: &EvaluateCtx,
+) -> Result<bool> {
+    let Some(predicate) = predicate.filter(|_| row_group_count > 1) else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        DynamicFilterTracking::classify(predicate, ctx)?,
+        DynamicFilterTracking::Watching(_)
+    ))
 }
 
 #[cfg(test)]
@@ -2216,7 +2236,7 @@ mod test {
     use datafusion_functions::core::expr_fn::get_field;
     use datafusion_physical_expr::{
         PhysicalExpr,
-        expressions::{Column, DynamicFilterPhysicalExpr, Literal},
+        expressions::{Column, Literal},
         planner::logical2physical,
         projection::ProjectionExprs,
     };
@@ -2433,7 +2453,12 @@ mod test {
         );
         let page_pruning_predicate = predicate.map(|expr| {
             let predicate = logical2physical(&expr, &arrow_schema);
-            build_page_pruning_predicate(&predicate, &arrow_schema, MAX_IN_LIST_SIZE)
+            build_page_pruning_predicate(
+                &predicate,
+                &arrow_schema,
+                MAX_IN_LIST_SIZE,
+                &crate::test_util::test_ctx(),
+            )
         });
 
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
@@ -2721,7 +2746,7 @@ mod test {
                 reverse_row_groups: self.reverse_row_groups,
                 reverse_rows: self.reverse_rows,
                 memory_pool: self.memory_pool.clone(),
-                eval_ctx: EvaluateCtx::new(),
+                eval_ctx: crate::test_util::test_ctx(),
                 sort_order_for_reorder: None,
                 virtual_state,
             })
@@ -2978,10 +3003,10 @@ mod test {
     }
 
     fn make_dynamic_expr(expr: Arc<dyn PhysicalExpr>) -> Arc<dyn PhysicalExpr> {
-        Arc::new(DynamicFilterPhysicalExpr::new(
+        crate::test_util::test_dynamic_filter(
             expr.children().into_iter().map(Arc::clone).collect(),
             expr,
-        ))
+        )
     }
 
     /// `bytes_processed` reports how much of a file range a scan has finished
@@ -4773,10 +4798,33 @@ mod test {
         let static_predicate = logical2physical(&col("a").lt(lit(200i32)), &schema);
         let dynamic_predicate = make_dynamic_expr(Arc::clone(&static_predicate));
 
-        assert!(!runtime_pruning_eligible(None, 3));
-        assert!(!runtime_pruning_eligible(Some(&static_predicate), 3));
-        assert!(!runtime_pruning_eligible(Some(&dynamic_predicate), 1));
-        assert!(runtime_pruning_eligible(Some(&dynamic_predicate), 2));
+        assert!(
+            !runtime_pruning_eligible(None, 3, &crate::test_util::test_ctx()).unwrap()
+        );
+        assert!(
+            !runtime_pruning_eligible(
+                Some(&static_predicate),
+                3,
+                &crate::test_util::test_ctx()
+            )
+            .unwrap()
+        );
+        assert!(
+            !runtime_pruning_eligible(
+                Some(&dynamic_predicate),
+                1,
+                &crate::test_util::test_ctx()
+            )
+            .unwrap()
+        );
+        assert!(
+            runtime_pruning_eligible(
+                Some(&dynamic_predicate),
+                2,
+                &crate::test_util::test_ctx()
+            )
+            .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -4825,10 +4873,10 @@ mod test {
                     RowGroupAccess::Selection(selection),
                 ]));
             }
-            let dynamic = Arc::new(DynamicFilterPhysicalExpr::new(
+            let dynamic = crate::test_util::test_dynamic_filter(
                 vec![Arc::new(Column::new("a", 0))],
                 logical2physical(&col("a").lt(lit(200i32)), &schema),
-            ));
+            );
             let metrics = ExecutionPlanMetricsSet::new();
             let opener = ParquetMorselizerBuilder::new()
                 .with_store(Arc::clone(&store))
@@ -4850,7 +4898,10 @@ mod test {
                 &[0, 1, 2, 3]
             );
             dynamic
-                .update(logical2physical(&col("a").lt(lit(50i32)), &schema))
+                .update(
+                    &crate::test_util::test_ctx(),
+                    logical2physical(&col("a").lt(lit(50i32)), &schema),
+                )
                 .unwrap();
 
             // Apply the final predicate as the consumer would. RG2's

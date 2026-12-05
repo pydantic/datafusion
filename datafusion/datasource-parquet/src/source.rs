@@ -3,7 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 //! ParquetSource implementation for reading parquet files
-use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::sync::Arc;
@@ -728,11 +728,10 @@ impl FileSource for ParquetSource {
         Some(Arc::new(conf))
     }
 
-    /// Only a pushed down predicate is evaluated while scanning.
+    /// The predicate is evaluated while scanning (row filter) and while
+    /// pruning files, row groups and pages.
     fn with_evaluate_ctx(&self, ctx: &EvaluateCtx) -> Option<Arc<dyn FileSource>> {
-        if !self.pushdown_filters() || self.predicate.is_none() {
-            return None;
-        }
+        self.predicate.as_ref()?;
         let mut conf = self.clone();
         conf.eval_ctx = ctx.clone();
         Some(Arc::new(conf))
@@ -822,9 +821,13 @@ impl FileSource for ParquetSource {
                 // marker is plan-time metadata ("this scan was eligible for
                 // runtime RG pruning"), so it should still show in that
                 // post-run rendering.
+                // Display has no run. A fresh run state shows every dynamic
+                // filter as `true`, its value before the producer publishes.
+                let display_ctx =
+                    EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
                 if let Some(predicate) = self.filter()
-                    && DynamicFilterTracking::classify(&predicate)
-                        .contains_dynamic_filter()
+                    && DynamicFilterTracking::classify(&predicate, &display_ctx)
+                        .is_ok_and(|tracking| tracking.contains_dynamic_filter())
                 {
                     write!(f, ", dynamic_rg_pruning=eligible")?;
                 }
@@ -844,6 +847,7 @@ impl FileSource for ParquetSource {
                         self.table_schema.table_schema(),
                         &predicate_creation_errors,
                         self.max_in_list_size(),
+                        &display_ctx,
                     ) {
                         let mut guarantees = pruning_predicate
                             .literal_guarantees()
@@ -1648,10 +1652,9 @@ mod tests {
         use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
 
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
-        let dynamic = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("v", 0))],
-            lit(true),
-        )) as Arc<dyn PhysicalExpr>;
+        let dynamic = Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::new(
+            Column::new("v", 0),
+        )])) as Arc<dyn PhysicalExpr>;
 
         let source =
             ParquetSource::new(Arc::clone(&schema)).with_predicate(Arc::clone(&dynamic));

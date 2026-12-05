@@ -26,7 +26,9 @@
 
 use std::sync::Arc;
 
+use datafusion_common::Result;
 use datafusion_common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
 use crate::PhysicalExpr;
 
@@ -55,30 +57,33 @@ pub enum DynamicFilterTracking {
 impl DynamicFilterTracking {
     /// Walk `predicate` once and classify its dynamic-filter content,
     /// subscribing to every filter that is not yet complete.
-    pub fn classify(predicate: &Arc<dyn PhysicalExpr>) -> Self {
+    ///
+    /// The subscriptions watch the values of the run of `ctx`.
+    pub fn classify(
+        predicate: &Arc<dyn PhysicalExpr>,
+        ctx: &EvaluateCtx,
+    ) -> Result<Self> {
         let mut subscriptions = Vec::new();
         let mut found_any = false;
-        predicate
-            .apply(|expr| {
-                if let Some(filter) = expr.downcast_ref::<DynamicFilterPhysicalExpr>() {
-                    found_any = true;
-                    // Already-complete filters can never change again, so there
-                    // is no point subscribing to them.
-                    if !filter.is_complete() {
-                        subscriptions.push(filter.subscribe());
-                    }
+        predicate.apply(|expr| {
+            if let Some(filter) = expr.downcast_ref::<DynamicFilterPhysicalExpr>() {
+                found_any = true;
+                // Already-complete filters can never change again, so
+                // `subscribe` returns `None` for them.
+                if let Some(subscription) = filter.subscribe(ctx)? {
+                    subscriptions.push(subscription);
                 }
-                Ok(TreeNodeRecursion::Continue)
-            })
-            .expect("traversal closure is infallible");
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })?;
 
-        if !found_any {
+        Ok(if !found_any {
             DynamicFilterTracking::Static
         } else if subscriptions.is_empty() {
             DynamicFilterTracking::AllComplete
         } else {
             DynamicFilterTracking::Watching(DynamicFilterTracker { subscriptions })
-        }
+        })
     }
 
     /// `true` if the predicate contains any dynamic filter (complete or not),
@@ -136,8 +141,8 @@ impl DynamicFilterTracker {
     /// Build a tracker directly, or `None` if `predicate` has no dynamic filter
     /// that can still change. Test-only; production builds a tracker via
     /// [`DynamicFilterTracking::classify`] + [`DynamicFilterTracking::watcher`].
-    fn try_new(predicate: &Arc<dyn PhysicalExpr>) -> Option<Self> {
-        match DynamicFilterTracking::classify(predicate) {
+    fn try_new(predicate: &Arc<dyn PhysicalExpr>, ctx: &EvaluateCtx) -> Option<Self> {
+        match DynamicFilterTracking::classify(predicate, ctx).unwrap() {
             DynamicFilterTracking::Watching(tracker) => Some(tracker),
             DynamicFilterTracking::Static | DynamicFilterTracking::AllComplete => None,
         }
@@ -153,6 +158,12 @@ impl DynamicFilterTracker {
 mod tests {
     use super::*;
 
+    use datafusion_physical_expr_common::evaluate_ctx::RunState;
+    use std::sync::LazyLock;
+
+    static CTX: LazyLock<EvaluateCtx> =
+        LazyLock::new(|| EvaluateCtx::new().with_run_state(Arc::new(RunState::new())));
+
     use crate::expressions::{BinaryExpr, col, lit};
     use arrow::datatypes::{DataType, Field, Schema};
     use datafusion_expr::Operator;
@@ -161,10 +172,7 @@ mod tests {
     fn dynamic_predicate() -> (Arc<dyn PhysicalExpr>, Arc<DynamicFilterPhysicalExpr>) {
         let schema = Schema::new(vec![Field::new("a", DataType::Int32, false)]);
         let column = col("a", &schema).unwrap();
-        let filter = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::clone(&column)],
-            lit(true),
-        ));
+        let filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&column)]));
         let predicate = Arc::new(BinaryExpr::new(
             column,
             Operator::Gt,
@@ -177,37 +185,41 @@ mod tests {
     fn static_predicate_is_not_watched() {
         let predicate = lit(true);
         assert!(matches!(
-            DynamicFilterTracking::classify(&predicate),
+            DynamicFilterTracking::classify(&predicate, &CTX).unwrap(),
             DynamicFilterTracking::Static
         ));
-        assert!(DynamicFilterTracker::try_new(&predicate).is_none());
+        assert!(DynamicFilterTracker::try_new(&predicate, &CTX).is_none());
     }
 
     #[test]
     fn already_complete_filter_is_not_watched() {
         let (predicate, filter) = dynamic_predicate();
-        filter.mark_complete();
+        filter.mark_complete(&CTX).unwrap();
 
-        match DynamicFilterTracking::classify(&predicate) {
+        match DynamicFilterTracking::classify(&predicate, &CTX).unwrap() {
             DynamicFilterTracking::AllComplete => {}
             other => panic!("expected AllComplete, got {other:?}"),
         }
         // Still reported as dynamic (worth a one-shot prune)...
-        assert!(DynamicFilterTracking::classify(&predicate).contains_dynamic_filter());
+        assert!(
+            DynamicFilterTracking::classify(&predicate, &CTX)
+                .unwrap()
+                .contains_dynamic_filter()
+        );
         // ...but there is nothing to watch.
-        assert!(DynamicFilterTracker::try_new(&predicate).is_none());
+        assert!(DynamicFilterTracker::try_new(&predicate, &CTX).is_none());
     }
 
     #[test]
     fn detects_update_exactly_once() {
         let (predicate, filter) = dynamic_predicate();
-        let mut tracker = DynamicFilterTracker::try_new(&predicate)
+        let mut tracker = DynamicFilterTracker::try_new(&predicate, &CTX)
             .expect("predicate has an incomplete dynamic filter");
 
         // No update yet.
         assert!(!tracker.changed());
 
-        filter.update(lit(false)).unwrap();
+        filter.update(&CTX, lit(false)).unwrap();
         // The update is reported once...
         assert!(tracker.changed());
         // ...and not repeatedly.
@@ -222,28 +234,28 @@ mod tests {
         // reported on the first poll: `subscribe()` snapshots the current
         // generation via `borrow_and_update()`, so only post-subscription
         // updates count.
-        filter.update(lit(false)).unwrap();
+        filter.update(&CTX, lit(false)).unwrap();
 
-        let mut tracker = DynamicFilterTracker::try_new(&predicate)
+        let mut tracker = DynamicFilterTracker::try_new(&predicate, &CTX)
             .expect("predicate has an incomplete dynamic filter");
         assert!(!tracker.changed());
 
         // A subsequent update is still reported.
-        filter.update(lit(true)).unwrap();
+        filter.update(&CTX, lit(true)).unwrap();
         assert!(tracker.changed());
     }
 
     #[test]
     fn mark_complete_does_not_count_as_a_change() {
         let (predicate, filter) = dynamic_predicate();
-        let mut tracker = DynamicFilterTracker::try_new(&predicate).unwrap();
+        let mut tracker = DynamicFilterTracker::try_new(&predicate, &CTX).unwrap();
 
-        filter.update(lit(false)).unwrap();
+        filter.update(&CTX, lit(false)).unwrap();
         assert!(tracker.changed());
 
         // `mark_complete()` re-broadcasts the current generation without
         // changing the expression: it must not trigger a spurious rebuild.
-        filter.mark_complete();
+        filter.mark_complete(&CTX).unwrap();
         assert!(!tracker.changed());
         // The filter has completed, so the tracker drains itself.
         assert!(tracker.is_exhausted());
@@ -252,13 +264,13 @@ mod tests {
     #[test]
     fn coalesced_update_then_complete_is_one_change() {
         let (predicate, filter) = dynamic_predicate();
-        let mut tracker = DynamicFilterTracker::try_new(&predicate).unwrap();
+        let mut tracker = DynamicFilterTracker::try_new(&predicate, &CTX).unwrap();
 
         // Update and complete before the tracker gets a chance to observe.
         // The watch channel only retains the latest value, so the tracker sees
         // `Complete` directly; it must still report the (final) change once.
-        filter.update(lit(false)).unwrap();
-        filter.mark_complete();
+        filter.update(&CTX, lit(false)).unwrap();
+        filter.mark_complete(&CTX).unwrap();
 
         assert!(tracker.changed());
         assert!(tracker.is_exhausted());
@@ -273,14 +285,8 @@ mod tests {
         ]);
         let col_a = col("a", &schema).unwrap();
         let col_b = col("b", &schema).unwrap();
-        let filter_a = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::clone(&col_a)],
-            lit(true),
-        ));
-        let filter_b = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::clone(&col_b)],
-            lit(true),
-        ));
+        let filter_a = Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&col_a)]));
+        let filter_b = Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&col_b)]));
         let predicate = Arc::new(BinaryExpr::new(
             Arc::new(BinaryExpr::new(
                 col_a,
@@ -295,23 +301,23 @@ mod tests {
             )),
         )) as Arc<dyn PhysicalExpr>;
 
-        let mut tracker = DynamicFilterTracker::try_new(&predicate).unwrap();
+        let mut tracker = DynamicFilterTracker::try_new(&predicate, &CTX).unwrap();
         assert!(!tracker.changed());
 
-        filter_a.update(lit(false)).unwrap();
+        filter_a.update(&CTX, lit(false)).unwrap();
         assert!(tracker.changed());
         assert!(!tracker.changed());
 
-        filter_b.update(lit(false)).unwrap();
+        filter_b.update(&CTX, lit(false)).unwrap();
         assert!(tracker.changed());
         assert!(!tracker.changed());
 
         // Completing one filter leaves the other still watched.
-        filter_a.mark_complete();
+        filter_a.mark_complete(&CTX).unwrap();
         assert!(!tracker.changed());
         assert!(!tracker.is_exhausted());
 
-        filter_b.mark_complete();
+        filter_b.mark_complete(&CTX).unwrap();
         assert!(!tracker.changed());
         assert!(tracker.is_exhausted());
     }

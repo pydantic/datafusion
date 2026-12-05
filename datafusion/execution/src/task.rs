@@ -120,6 +120,23 @@ impl TaskContext {
         EvaluateCtx::new().with_run_state(Arc::clone(&self.run_state))
     }
 
+    /// Returns a copy of this context with an empty [`RunState`], for another
+    /// run of a plan whose per-run state must start fresh. For example, a
+    /// recursive query runs its recursive term once per iteration.
+    pub fn new_run(&self) -> Self {
+        Self {
+            session_id: self.session_id.clone(),
+            task_id: self.task_id.clone(),
+            session_config: self.session_config.clone(),
+            scalar_functions: self.scalar_functions.clone(),
+            higher_order_functions: self.higher_order_functions.clone(),
+            aggregate_functions: self.aggregate_functions.clone(),
+            window_functions: self.window_functions.clone(),
+            runtime: Arc::clone(&self.runtime),
+            run_state: Arc::new(RunState::new()),
+        }
+    }
+
     /// Replace the per-execution [`RunState`]
     pub fn with_run_state(mut self, run_state: Arc<RunState>) -> Self {
         self.run_state = run_state;

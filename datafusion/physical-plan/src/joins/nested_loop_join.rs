@@ -4388,10 +4388,10 @@ pub(crate) mod tests {
                 for output in 0..join.schema().fields().len() {
                     let column: Arc<dyn PhysicalExpr> =
                         Arc::new(Column::new(join.schema().field(output).name(), output));
-                    let source = Arc::new(DynamicFilterPhysicalExpr::new(
-                        vec![Arc::clone(&column)],
-                        lit(true),
-                    ));
+                    let source =
+                        Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(
+                            &column,
+                        )]));
                     let filters = join
                         .gather_filters_for_pushdown(
                             FilterPushdownPhase::Post,
@@ -4417,11 +4417,11 @@ pub(crate) mod tests {
                         JoinType::Full => [false, false],
                     };
                     // Update after routing to prove the remapped consumer stays live.
-                    source.update(Arc::new(BinaryExpr::new(
-                        column,
-                        Operator::Eq,
-                        lit(2i32),
-                    )))?;
+                    let run = TaskContext::default().evaluate_ctx();
+                    source.update(
+                        &run,
+                        Arc::new(BinaryExpr::new(column, Operator::Eq, lit(2i32))),
+                    )?;
                     for (child, accepted) in filters.iter().zip(expected) {
                         assert_eq!(
                             matches!(child[0].discriminant, PushedDown::Yes),
@@ -4435,7 +4435,7 @@ pub(crate) mod tests {
                             );
                             let values = child[0]
                                 .predicate
-                                .evaluate(&batch, EvaluateCtx::empty())?
+                                .evaluate(&batch, &run)?
                                 .into_array(batch.num_rows())?;
                             assert_eq!(
                                 as_boolean_array(&values)?.iter().collect::<Vec<_>>(),
@@ -4460,14 +4460,13 @@ pub(crate) mod tests {
         )?;
         let left: Arc<dyn PhysicalExpr> = Arc::new(Column::new("key", 0));
         let right: Arc<dyn PhysicalExpr> = Arc::new(Column::new("key", 2));
-        let whole: Arc<dyn PhysicalExpr> = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::clone(&left)],
-            lit(true),
-        ));
-        let mixed: Arc<dyn PhysicalExpr> = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::clone(&left), right],
-            lit(true),
-        ));
+        let whole: Arc<dyn PhysicalExpr> =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&left)]));
+        let mixed: Arc<dyn PhysicalExpr> =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![
+                Arc::clone(&left),
+                right,
+            ]));
         let static_filter: Arc<dyn PhysicalExpr> =
             Arc::new(BinaryExpr::new(left, Operator::Eq, lit(2i32)));
         for (phase, enabled, filters) in [

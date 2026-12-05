@@ -24,24 +24,25 @@
 //!
 //! [`PhysicalExpr::evaluate`]: crate::physical_expr::PhysicalExpr::evaluate
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-/// A map of per-execution state, keyed by a planner-stable id such as
-/// [`PhysicalExpr::expression_id`].
+/// A map of per-execution state, keyed by an entry type and a planner-stable
+/// id such as [`PhysicalExpr::expression_id`].
 ///
 /// A plan is immutable and can run many times. State that belongs to one run
 /// (for example the current predicate of a dynamic filter) goes here instead of
-/// into the plan node.
+/// into the plan node. Entries of different types never collide, so several
+/// components can key their state by the same id.
 ///
 /// [`PhysicalExpr::expression_id`]: crate::physical_expr::PhysicalExpr::expression_id
 #[derive(Default)]
 pub struct RunState {
-    entries: Mutex<HashMap<u64, Arc<dyn Any + Send + Sync>>>,
+    entries: Mutex<HashMap<(TypeId, u64), Arc<dyn Any + Send + Sync>>>,
 }
 
 impl RunState {
@@ -50,33 +51,33 @@ impl RunState {
         Self::default()
     }
 
-    /// Returns the entry for `id`, or `None` if the entry is missing or is not a `T`.
+    /// Returns the `T` entry for `id`, or `None` if it is missing.
     pub fn get<T: Any + Send + Sync>(&self, id: u64) -> Option<Arc<T>> {
-        let entry = self.entries.lock().get(&id).cloned()?;
+        let entry = self.entries.lock().get(&(TypeId::of::<T>(), id)).cloned()?;
         entry.downcast::<T>().ok()
     }
 
-    /// Returns the entry for `id`. If the entry is missing, `init` creates it.
-    ///
-    /// Returns `None` if an entry for `id` exists with a type other than `T`.
+    /// Returns the `T` entry for `id`. If the entry is missing, `init` creates it.
     pub fn get_or_insert_with<T: Any + Send + Sync>(
         &self,
         id: u64,
         init: impl FnOnce() -> T,
-    ) -> Option<Arc<T>> {
+    ) -> Arc<T> {
         let entry = Arc::clone(
             self.entries
                 .lock()
-                .entry(id)
+                .entry((TypeId::of::<T>(), id))
                 .or_insert_with(|| Arc::new(init())),
         );
-        entry.downcast::<T>().ok()
+        entry
+            .downcast::<T>()
+            .expect("entries are keyed by their type id")
     }
 }
 
 impl fmt::Debug for RunState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut ids: Vec<u64> = self.entries.lock().keys().copied().collect();
+        let mut ids: Vec<u64> = self.entries.lock().keys().map(|(_, id)| *id).collect();
         ids.sort_unstable();
         f.debug_struct("RunState").field("ids", &ids).finish()
     }
@@ -140,10 +141,11 @@ mod tests {
     fn run_state_get_or_insert() {
         let state = RunState::new();
         assert!(state.get::<u32>(1).is_none());
-        let first = state.get_or_insert_with(1, || 7u32).unwrap();
-        let second = state.get_or_insert_with(1, || 9u32).unwrap();
+        let first = state.get_or_insert_with(1, || 7u32);
+        let second = state.get_or_insert_with(1, || 9u32);
         assert_eq!((*first, *second), (7, 7));
         assert!(state.get::<String>(1).is_none());
-        assert!(state.get_or_insert_with(1, String::new).is_none());
+        assert_eq!(*state.get_or_insert_with(1, || "x".to_string()), "x");
+        assert_eq!(*state.get::<u32>(1).unwrap(), 7);
     }
 }
