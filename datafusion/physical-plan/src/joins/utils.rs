@@ -3068,7 +3068,7 @@ mod tests {
             0,
             true,
             NullEquality::NullEqualsNothing,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?;
         // NULL keys can never match under NullEqualsNothing, so they must not
         // be inserted into the map. Assert row indices rather than map length:
@@ -3087,7 +3087,7 @@ mod tests {
             0,
             true,
             NullEquality::NullEqualsNull,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?;
         // Under NullEqualsNull, NULL keys can match, so the build-side NULL
         // rows must be present in the map.
@@ -3128,7 +3128,7 @@ mod tests {
                 0,
                 true,
                 NullEquality::NullEqualsNothing,
-                EvaluateCtx::empty(),
+                &EvaluateCtx::for_run(Arc::default()),
             )?;
             let (mut input_indices, mut match_indices, mut pairs) =
                 (vec![], vec![], vec![]);

@@ -94,7 +94,7 @@ pub struct StreamingMergeBuilder<'a> {
     fan_in_headroom: Option<FanInHeadroom>,
     min_spill_batch_rows: Option<usize>,
     enable_round_robin_tie_breaker: bool,
-    eval_ctx: EvaluateCtx,
+    eval_ctx: Option<EvaluateCtx>,
 }
 
 impl<'a> StreamingMergeBuilder<'a> {
@@ -149,8 +149,10 @@ impl<'a> StreamingMergeBuilder<'a> {
         self
     }
 
-    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
-        self.eval_ctx = eval_ctx;
+    /// Sets the context of the run, which evaluates the sort expressions.
+    /// [`Self::build`] requires it.
+    pub fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = Some(eval_ctx);
         self
     }
 
@@ -249,6 +251,12 @@ impl<'a> StreamingMergeBuilder<'a> {
             enable_round_robin_tie_breaker,
             eval_ctx,
         } = self;
+
+        let Some(eval_ctx) = eval_ctx else {
+            return internal_err!(
+                "StreamingMergeBuilder needs the EvaluateCtx of the run (with_evaluate_ctx)"
+            );
+        };
 
         // Early return if expressions are empty:
         let Some(expressions) = expressions else {
@@ -424,6 +432,7 @@ mod tests {
         };
         let sorted_spill_files = vec![spill(&wide), spill(&narrow)];
         let merged = StreamingMergeBuilder::new()
+            .with_evaluate_ctx(EvaluateCtx::for_run(Arc::default()))
             .with_schema(Arc::clone(&schema))
             .with_expressions(&sort)
             .with_metrics(BaselineMetrics::new(&ExecutionPlanMetricsSet::new(), 0))
@@ -550,6 +559,7 @@ mod tests {
         }
 
         let sorted_output_stream = StreamingMergeBuilder::new()
+            .with_evaluate_ctx(EvaluateCtx::for_run(Arc::default()))
             .with_batch_size(100)
             .with_metrics(BaselineMetrics::new(&ExecutionPlanMetricsSet::new(), 0))
             // Just to avoid having to provide memory pool

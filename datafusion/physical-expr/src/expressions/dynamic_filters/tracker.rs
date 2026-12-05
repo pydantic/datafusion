@@ -162,7 +162,7 @@ mod tests {
     use std::sync::LazyLock;
 
     static CTX: LazyLock<EvaluateCtx> =
-        LazyLock::new(|| EvaluateCtx::new().with_run_state(Arc::new(RunState::new())));
+        LazyLock::new(|| EvaluateCtx::for_run(Arc::new(RunState::new())));
 
     use crate::expressions::{BinaryExpr, col, lit};
     use arrow::datatypes::{DataType, Field, Schema};

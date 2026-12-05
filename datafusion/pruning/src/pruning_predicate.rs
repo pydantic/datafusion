@@ -374,6 +374,9 @@ pub struct PruningPredicate {
     max_in_list_size: usize,
     /// Whether its logical inverse can safely prove every row matches.
     can_be_inverted_for_full_match: bool,
+    /// The context that [`Self::prune`] evaluates `predicate_expr` with: the
+    /// run's context when a scan builds the predicate, planning otherwise.
+    eval_ctx: EvaluateCtx,
 }
 
 #[derive(Default)]
@@ -436,7 +439,9 @@ impl<'a> PruningPredicateBuilder<'a> {
     }
 
     /// The context of the run whose dynamic filter values the predicate
-    /// captures. A predicate that contains a dynamic filter needs it.
+    /// captures. A predicate that contains a dynamic filter needs it. Without
+    /// it, the builder evaluates in planning mode, which suits predicates
+    /// built while planning, such as listing table file pruning.
     pub fn with_evaluate_ctx(mut self, ctx: &'a EvaluateCtx) -> Self {
         self.evaluate_ctx = Some(ctx);
         self
@@ -529,11 +534,11 @@ impl<'a> PruningPredicateBuilder<'a> {
         // Get a (simpler) snapshot of the physical expr here to use with `PruningPredicate`.
         // In particular this unravels any `DynamicFilterPhysicalExpr`s by snapshotting them
         // so that PruningPredicate can work with a static expression.
-        let ctx: &EvaluateCtx = match self.evaluate_ctx {
+        let eval_ctx: &EvaluateCtx = match self.evaluate_ctx {
             Some(ctx) => ctx,
-            None => EvaluateCtx::empty(),
+            None => EvaluateCtx::planning(),
         };
-        let tf = snapshot_physical_expr_opt(predicate, ctx)?;
+        let tf = snapshot_physical_expr_opt(predicate, eval_ctx)?;
         if tf.transformed {
             // If we had an expression such as Dynamic(part_col < 5 and col < 10)
             // (this could come from something like `select * from t order by part_col, col, limit 10`)
@@ -542,7 +547,7 @@ impl<'a> PruningPredicateBuilder<'a> {
             // the expression we have now is `8 < 5 and col < 10`.
             // Thus we need as simplifier pass to get `false and col < 10` => `false` here.
             let simplifier =
-                PhysicalExprSimplifier::new(&file_schema).with_evaluate_ctx(ctx);
+                PhysicalExprSimplifier::new(&file_schema).with_evaluate_ctx(eval_ctx);
             predicate = simplifier.simplify(tf.data)?;
         } else {
             predicate = tf.data;
@@ -577,6 +582,7 @@ impl<'a> PruningPredicateBuilder<'a> {
             literal_guarantees,
             max_in_list_size: self.max_in_list_size,
             can_be_inverted_for_full_match: !properties.has_filter_semantics_only,
+            eval_ctx: eval_ctx.clone(),
         })
     }
 
@@ -755,7 +761,7 @@ impl PruningPredicate {
         // Evaluate the pruning predicate on that record batch and append any results to the builder
         builder.combine_value(
             self.predicate_expr
-                .evaluate(&statistics_batch, EvaluateCtx::empty())?,
+                .evaluate(&statistics_batch, &self.eval_ctx)?,
         );
 
         Ok(builder.build())
@@ -3688,7 +3694,7 @@ mod tests {
             .map(|c| Arc::new(c.clone()) as Arc<dyn PhysicalExpr>)
             .collect_vec();
         let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(children));
-        let ctx = EvaluateCtx::new().with_run_state(Arc::new(
+        let ctx = EvaluateCtx::for_run(Arc::new(
             datafusion_physical_expr_common::evaluate_ctx::RunState::new(),
         ));
         dynamic_filter.update(&ctx, phys_expr).unwrap();
@@ -4868,7 +4874,7 @@ mod tests {
         )?;
         assert_eq!(
             not_in
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(2)?
                 .null_count(),
             2
@@ -5038,7 +5044,7 @@ mod tests {
                 build_statistics_record_batch(&stats, predicate.required_columns())?;
             let result = predicate
                 .predicate_expr()
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             assert!(result.is_null(8), "type={data_type:?}");
             assert!(result.is_null(9), "type={data_type:?}");
@@ -5086,7 +5092,7 @@ mod tests {
         let batch = build_statistics_record_batch(&stats, predicate.required_columns())?;
         let result = predicate
             .predicate_expr()
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(
             result.as_boolean().iter().collect::<Vec<_>>(),

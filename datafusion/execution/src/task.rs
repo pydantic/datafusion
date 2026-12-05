@@ -117,7 +117,7 @@ impl TaskContext {
     ///
     /// [`PhysicalExpr::evaluate`]: datafusion_physical_expr_common::physical_expr::PhysicalExpr::evaluate
     pub fn evaluate_ctx(&self) -> EvaluateCtx {
-        EvaluateCtx::new().with_run_state(Arc::clone(&self.run_state))
+        EvaluateCtx::for_run(Arc::clone(&self.run_state))
     }
 
     /// Returns a copy of this context with an empty [`RunState`], for another

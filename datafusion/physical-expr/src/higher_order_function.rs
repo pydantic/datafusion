@@ -655,7 +655,7 @@ mod tests {
                     &RecordBatchOptions::new().with_row_count(Some(0)),
                 )
                 .unwrap(),
-                EvaluateCtx::empty(),
+                &EvaluateCtx::for_run(Arc::default()),
             )
             .unwrap();
 
@@ -694,7 +694,7 @@ mod tests {
                     &RecordBatchOptions::new().with_row_count(Some(0)),
                 )
                 .unwrap(),
-                EvaluateCtx::empty(),
+                &EvaluateCtx::for_run(Arc::default()),
             )
             .unwrap_err();
 
@@ -769,7 +769,7 @@ mod tests {
         .unwrap();
 
         let result = physical_expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap();
         let ColumnarValue::Array(result) = result else {
             unreachable!()

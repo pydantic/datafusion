@@ -1133,11 +1133,15 @@ impl Projector {
     /// This function returns an error if any expression evaluation fails
     /// or if the output schema of the resulting record batch does not match
     /// the pre-computed output schema of the projector.
-    pub fn project_batch(&self, batch: &RecordBatch) -> Result<RecordBatch> {
+    pub fn project_batch(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<RecordBatch> {
         let arrays = evaluate_expressions_to_arrays_with_metrics(
             self.projection.exprs.iter().map(|p| &p.expr),
             batch,
-            EvaluateCtx::empty(),
+            ctx,
             self.expression_metrics.as_ref(),
         )?;
 
@@ -2500,7 +2504,7 @@ pub(crate) mod tests {
         )
         .expect("valid input batch");
         let actual = expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .expect("cast succeeds")
             .into_array(3)
             .expect("array result");

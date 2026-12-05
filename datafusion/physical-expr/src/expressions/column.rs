@@ -294,7 +294,7 @@ mod test {
         let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(data)]).unwrap();
         let col = Column::new("id", 9);
         let error = col
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .expect_err("error")
             .strip_backtrace();
         assert!("Internal error: PhysicalExpr Column references column 'id' at index 9 (zero-based) \

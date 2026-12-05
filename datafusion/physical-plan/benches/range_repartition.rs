@@ -347,7 +347,9 @@ fn bench_range_expr_routing_i64(c: &mut Criterion) {
             &num_partitions,
             |b, _| {
                 b.iter(|| {
-                    let res = range_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+                    let res = range_expr
+                        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                        .unwrap();
                     black_box(res);
                 });
             },

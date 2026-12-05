@@ -240,7 +240,7 @@ mod tests {
         let batch = RecordBatch::try_new(schema, vec![Arc::new(input)])?;
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =

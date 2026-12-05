@@ -1184,7 +1184,7 @@ mod tests {
         )]));
         let batch = RecordBatch::try_new(schema, vec![Arc::clone(probe)])?;
         let matched = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         Ok(matched.as_boolean().clone())
     }

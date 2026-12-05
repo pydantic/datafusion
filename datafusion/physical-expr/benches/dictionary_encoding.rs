@@ -264,7 +264,7 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                             black_box(
                                 expr.evaluate(
                                     black_box(&batches[cursor.get()]),
-                                    EvaluateCtx::empty(),
+                                    &EvaluateCtx::for_run(Arc::default()),
                                 )
                                 .unwrap(),
                             )
@@ -278,7 +278,8 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                 let (schema, batches) = chunk(distinct, 8, *binary);
                 let expr = expr_over(Arc::clone(udf), &schema, *binary);
                 for batch in &batches {
-                    expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
+                    expr.evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
+                        .unwrap();
                 }
                 let cursor = Cell::new(0usize);
                 group.bench_with_input(
@@ -290,7 +291,7 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                             black_box(
                                 expr.evaluate(
                                     black_box(&batches[cursor.get()]),
-                                    EvaluateCtx::empty(),
+                                    &EvaluateCtx::for_run(Arc::default()),
                                 )
                                 .unwrap(),
                             )
@@ -310,8 +311,11 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                 |b, batch| {
                     b.iter(|| {
                         black_box(
-                            expr.evaluate(black_box(batch), EvaluateCtx::empty())
-                                .unwrap(),
+                            expr.evaluate(
+                                black_box(batch),
+                                &EvaluateCtx::for_run(Arc::default()),
+                            )
+                            .unwrap(),
                         )
                     })
                 },
@@ -355,7 +359,7 @@ fn benchmark_expression_layer(c: &mut Criterion) {
                         black_box(
                             expr.evaluate(
                                 black_box(&batches[cursor.get()]),
-                                EvaluateCtx::empty(),
+                                &EvaluateCtx::for_run(Arc::default()),
                             )
                             .unwrap(),
                         )

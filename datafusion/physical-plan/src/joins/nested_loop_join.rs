@@ -4866,7 +4866,7 @@ pub(crate) mod tests {
             metrics,
             1024,
             spill_state,
-            EvaluateCtx::new(),
+            EvaluateCtx::for_run(Arc::default()),
         );
 
         let start = Instant::now();
@@ -5379,7 +5379,7 @@ pub(crate) mod tests {
             NestedLoopJoinMetrics::new(&ExecutionPlanMetricsSet::new(), 0),
             65,
             SpillState::Disabled,
-            EvaluateCtx::new(),
+            EvaluateCtx::for_run(Arc::default()),
         );
         stream.buffered_left_data = Some(Arc::new(left_data));
         let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());

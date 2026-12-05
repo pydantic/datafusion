@@ -159,7 +159,7 @@ mod tests {
 
         // expression: "a is not null"
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -205,7 +205,7 @@ mod tests {
 
         // expression: "a is not null"
         let actual = expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap()
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");

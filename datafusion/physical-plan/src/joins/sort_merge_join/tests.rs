@@ -5977,7 +5977,7 @@ async fn bitwise_emits_completed_batches_before_pending_outer(
         reservation,
         spill_manager,
         runtime_env,
-        EvaluateCtx::new(),
+        EvaluateCtx::for_run(Arc::default()),
     )?;
 
     // The first outer batch already fills an output batch. Do not wait for the next
@@ -6078,7 +6078,7 @@ fn join_time_test_join(
         reservation,
         spill_manager,
         runtime_env,
-        EvaluateCtx::new(),
+        EvaluateCtx::for_run(Arc::default()),
     )
     .unwrap();
     (stream, metrics)
@@ -6268,7 +6268,7 @@ fn materializing_join_time_test_join(
         reservation,
         spill_manager,
         runtime_env,
-        EvaluateCtx::new(),
+        EvaluateCtx::for_run(Arc::default()),
     )
     .unwrap();
     (stream, metrics)
@@ -6468,7 +6468,7 @@ async fn filter_buffer_pending_loses_inner_rows() -> Result<()> {
         reservation,
         spill_manager,
         runtime_env,
-        EvaluateCtx::new(),
+        EvaluateCtx::for_run(Arc::default()),
     )?;
 
     let batches = collect_stream(stream).await?;
@@ -6564,7 +6564,7 @@ async fn no_filter_boundary_pending_loses_outer_rows() -> Result<()> {
         reservation,
         spill_manager,
         runtime_env,
-        EvaluateCtx::new(),
+        EvaluateCtx::for_run(Arc::default()),
     )?;
 
     let batches = collect_stream(stream).await?;
@@ -6657,7 +6657,7 @@ async fn no_filter_boundary_pending_with_unmatched_prefix() -> Result<()> {
             reservation,
             spill_manager,
             runtime_env,
-            EvaluateCtx::new(),
+            EvaluateCtx::for_run(Arc::default()),
         )?;
 
         let batches = collect_stream(stream).await?;
@@ -6779,7 +6779,7 @@ async fn filtered_boundary_pending_outer_rows() -> Result<()> {
         reservation,
         spill_manager,
         runtime_env,
-        EvaluateCtx::new(),
+        EvaluateCtx::for_run(Arc::default()),
     )?;
 
     let batches = collect_stream(stream).await?;
@@ -7526,7 +7526,7 @@ async fn spill_filtered_boundary_loses_outer_rows() -> Result<()> {
             reservation,
             spill_manager,
             Arc::clone(&runtime),
-            EvaluateCtx::new(),
+            EvaluateCtx::for_run(Arc::default()),
         )?;
 
         let batches = collect_stream(stream).await?;

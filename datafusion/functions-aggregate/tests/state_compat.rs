@@ -468,7 +468,7 @@ impl Input {
             .iter()
             .chain(expr.order_bys().iter().map(|s| &s.expr))
             .map(|e| {
-                e.evaluate(&batch, EvaluateCtx::empty())?
+                e.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                     .into_array(num_rows)
             })
             .collect::<Result<Vec<_>>>()?;

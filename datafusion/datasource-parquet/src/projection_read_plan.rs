@@ -1756,7 +1756,7 @@ mod test {
 
         let rows = batch.num_rows();
         let cast_out = cast
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap()
             .into_array(rows)
             .unwrap();
@@ -1768,7 +1768,7 @@ mod test {
         );
 
         let label_out = label
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap()
             .into_array(rows)
             .unwrap();

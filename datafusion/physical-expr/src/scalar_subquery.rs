@@ -265,7 +265,7 @@ mod tests {
             results,
         );
 
-        let result = expr.evaluate(&batch, EvaluateCtx::empty())?;
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         match result {
             ColumnarValue::Scalar(ScalarValue::Int32(Some(42))) => {}
             other => panic!("Expected Scalar(Int32(42)), got {other:?}"),
@@ -287,7 +287,7 @@ mod tests {
             results,
         );
 
-        let result = expr.evaluate(&batch, EvaluateCtx::empty());
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
         assert!(result.is_err());
     }
 

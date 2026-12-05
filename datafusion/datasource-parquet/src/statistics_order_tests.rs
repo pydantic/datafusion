@@ -284,7 +284,7 @@ impl TestFile {
             .map(|batch| {
                 let batch = batch.unwrap();
                 let matches = physical
-                    .evaluate(&batch, EvaluateCtx::empty())
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
                     .unwrap()
                     .into_array(batch.num_rows())
                     .unwrap();

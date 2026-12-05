@@ -123,8 +123,11 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             );
             b.iter(|| {
                 black_box(
-                    expr.evaluate(black_box(batch), EvaluateCtx::empty())
-                        .unwrap(),
+                    expr.evaluate(
+                        black_box(batch),
+                        &EvaluateCtx::for_run(Arc::default()),
+                    )
+                    .unwrap(),
                 )
             })
         },
@@ -149,8 +152,11 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             );
             b.iter(|| {
                 black_box(
-                    expr.evaluate(black_box(batch), EvaluateCtx::empty())
-                        .unwrap(),
+                    expr.evaluate(
+                        black_box(batch),
+                        &EvaluateCtx::for_run(Arc::default()),
+                    )
+                    .unwrap(),
                 )
             })
         },
@@ -175,8 +181,11 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             );
             b.iter(|| {
                 black_box(
-                    expr.evaluate(black_box(batch), EvaluateCtx::empty())
-                        .unwrap(),
+                    expr.evaluate(
+                        black_box(batch),
+                        &EvaluateCtx::for_run(Arc::default()),
+                    )
+                    .unwrap(),
                 )
             })
         },
@@ -201,8 +210,11 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             );
             b.iter(|| {
                 black_box(
-                    expr.evaluate(black_box(batch), EvaluateCtx::empty())
-                        .unwrap(),
+                    expr.evaluate(
+                        black_box(batch),
+                        &EvaluateCtx::for_run(Arc::default()),
+                    )
+                    .unwrap(),
                 )
             })
         },
@@ -219,7 +231,7 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             )
                 .unwrap(),
         );
-        b.iter(|| black_box(expr.evaluate(black_box(batch), EvaluateCtx::empty()).unwrap()))
+        b.iter(|| black_box(expr.evaluate(black_box(batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
     });
 
     // Many when/then branches where all but the first few are effectively unreachable
@@ -233,7 +245,7 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             )
                 .unwrap(),
         );
-        b.iter(|| black_box(expr.evaluate(black_box(batch), EvaluateCtx::empty()).unwrap()))
+        b.iter(|| black_box(expr.evaluate(black_box(batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
     });
 
     // Many when/then branches where all are effectively reachable
@@ -247,7 +259,7 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             )
                 .unwrap(),
         );
-        b.iter(|| black_box(expr.evaluate(black_box(batch), EvaluateCtx::empty()).unwrap()))
+        b.iter(|| black_box(expr.evaluate(black_box(batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
     });
 
     // Many when/then branches where all but the first few are effectively unreachable
@@ -261,7 +273,7 @@ fn run_benchmarks(c: &mut Criterion, batch: &RecordBatch) {
             )
                 .unwrap(),
         );
-        b.iter(|| black_box(expr.evaluate(black_box(batch), EvaluateCtx::empty()).unwrap()))
+        b.iter(|| black_box(expr.evaluate(black_box(batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
     });
 }
 
@@ -481,7 +493,7 @@ fn benchmark_lookup_table_case_when(c: &mut Criterion, batch_size: usize) {
                                 black_box(
                                     expr.evaluate(
                                         black_box(&batch),
-                                        EvaluateCtx::empty(),
+                                        &EvaluateCtx::for_run(Arc::default()),
                                     )
                                     .unwrap(),
                                 )
@@ -540,7 +552,7 @@ fn benchmark_lookup_table_case_when(c: &mut Criterion, batch_size: usize) {
                                 black_box(
                                     expr.evaluate(
                                         black_box(&batch),
-                                        EvaluateCtx::empty(),
+                                        &EvaluateCtx::for_run(Arc::default()),
                                     )
                                     .unwrap(),
                                 )
@@ -614,7 +626,7 @@ fn benchmark_lookup_table_by_number_of_entries(c: &mut Criterion, batch_size: us
                         .unwrap(),
                     );
 
-                    b.iter(|| black_box(expr.evaluate(black_box(&batch), EvaluateCtx::empty()).unwrap()))
+                    b.iter(|| black_box(expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
                 },
             );
         }
@@ -695,8 +707,11 @@ fn benchmark_divide_by_zero_protection(c: &mut Criterion, batch_size: usize) {
 
                 b.iter(|| {
                     black_box(
-                        expr.evaluate(black_box(&batch), EvaluateCtx::empty())
-                            .unwrap(),
+                        expr.evaluate(
+                            black_box(&batch),
+                            &EvaluateCtx::for_run(Arc::default()),
+                        )
+                        .unwrap(),
                     )
                 })
             },
@@ -794,7 +809,7 @@ fn benchmark_struct_field_case_when(c: &mut Criterion, batch_size: usize) {
                 let expr =
                     Arc::new(case(None, when_thens, Some(Arc::clone(&s_b))).unwrap());
 
-                b.iter(|| black_box(expr.evaluate(black_box(&batch), EvaluateCtx::empty()).unwrap()))
+                b.iter(|| black_box(expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
             },
         );
 
@@ -810,7 +825,7 @@ fn benchmark_struct_field_case_when(c: &mut Criterion, batch_size: usize) {
                 let expr =
                     Arc::new(case(None, vec![(when, then)], Some(Arc::clone(&x))).unwrap());
 
-                b.iter(|| black_box(expr.evaluate(black_box(&batch), EvaluateCtx::empty()).unwrap()))
+                b.iter(|| black_box(expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
             },
         );
 
@@ -821,7 +836,7 @@ fn benchmark_struct_field_case_when(c: &mut Criterion, batch_size: usize) {
                 let expr =
                     Arc::new(case(Some(Arc::clone(&s_a)), when_thens, None).unwrap());
 
-                b.iter(|| black_box(expr.evaluate(black_box(&batch), EvaluateCtx::empty()).unwrap()))
+                b.iter(|| black_box(expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default())).unwrap()))
             },
         );
     }

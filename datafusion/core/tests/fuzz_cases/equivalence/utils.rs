@@ -150,7 +150,7 @@ pub fn apply_projection(
         .iter()
         .map(|(source, _target)| {
             source
-                .evaluate(input_data, EvaluateCtx::empty())?
+                .evaluate(input_data, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(num_rows)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -298,8 +298,9 @@ pub fn is_table_same_after_sort(
     let sort_columns = required_ordering
         .iter()
         .map(|order_expr| {
-            let expr_result =
-                order_expr.expr.evaluate(&new_batch, EvaluateCtx::empty())?;
+            let expr_result = order_expr
+                .expr
+                .evaluate(&new_batch, &EvaluateCtx::for_run(Arc::default()))?;
             let values = expr_result.into_array(new_batch.num_rows())?;
             Ok(SortColumn {
                 values,
@@ -817,7 +818,9 @@ fn get_sort_columns(
 ) -> Result<Vec<SortColumn>> {
     ordering
         .iter()
-        .map(|expr| expr.evaluate_to_sort_column(batch, EvaluateCtx::empty()))
+        .map(|expr| {
+            expr.evaluate_to_sort_column(batch, &EvaluateCtx::for_run(Arc::default()))
+        })
         .collect::<Result<Vec<_>>>()
 }
 

@@ -16,9 +16,8 @@
 //!                                         complete, watch)     complete, watch)
 //! ```
 //!
-//! A run without a slot for the id sees `true`. A caller that passes an
-//! [`EvaluateCtx`] without a [`RunState`] gets an error in debug builds and
-//! `true` in release builds.
+//! A run without a slot for the id sees `true`. Evaluating a dynamic filter
+//! with [`EvaluateCtx::planning`] returns an error.
 
 use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use parking_lot::RwLock;
@@ -32,7 +31,7 @@ use arrow::datatypes::{DataType, Schema};
 #[cfg(feature = "proto")]
 use datafusion_common::internal_datafusion_err;
 use datafusion_common::{
-    Result, internal_err,
+    Result,
     tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
 };
 
@@ -257,33 +256,21 @@ impl DynamicFilterPhysicalExpr {
         self.descriptor.expression_id
     }
 
-    /// Returns the run state of `ctx`. Without one, returns an error in debug
-    /// builds and `None` in release builds.
-    fn run_state<'a>(&self, ctx: &'a EvaluateCtx) -> Result<Option<&'a Arc<RunState>>> {
-        match ctx.run_state() {
-            Some(run_state) => Ok(Some(run_state)),
-            None if cfg!(debug_assertions) => internal_err!(
-                "DynamicFilterPhysicalExpr {} was used with an EvaluateCtx that has \
-                 no RunState. Pass the EvaluateCtx of the run (TaskContext::evaluate_ctx)",
-                self.id()
-            ),
-            None => Ok(None),
-        }
+    /// Returns the run state of `ctx`, or an error that names this filter if
+    /// `ctx` is for planning.
+    fn run_state<'a>(&self, ctx: &'a EvaluateCtx) -> Result<&'a Arc<RunState>> {
+        ctx.run_state()
+            .map_err(|e| e.context(format!("DynamicFilterPhysicalExpr {}", self.id())))
     }
 
     fn slot(&self, ctx: &EvaluateCtx) -> Result<Option<Arc<DynamicFilterSlot>>> {
-        Ok(self
-            .run_state(ctx)?
-            .and_then(|run_state| run_state.get::<DynamicFilterSlot>(self.id())))
+        Ok(self.run_state(ctx)?.get::<DynamicFilterSlot>(self.id()))
     }
 
-    fn slot_or_insert(
-        &self,
-        ctx: &EvaluateCtx,
-    ) -> Result<Option<Arc<DynamicFilterSlot>>> {
-        Ok(self.run_state(ctx)?.map(|run_state| {
-            run_state.get_or_insert_with(self.id(), DynamicFilterSlot::default)
-        }))
+    fn slot_or_insert(&self, ctx: &EvaluateCtx) -> Result<Arc<DynamicFilterSlot>> {
+        Ok(self
+            .run_state(ctx)?
+            .get_or_insert_with(self.id(), DynamicFilterSlot::default))
     }
 
     /// Returns the value of this filter in the run of `ctx`, with children
@@ -332,9 +319,7 @@ impl DynamicFilterPhysicalExpr {
         ctx: &EvaluateCtx,
         new_expr: Arc<dyn PhysicalExpr>,
     ) -> Result<()> {
-        let Some(slot) = self.slot_or_insert(ctx)? else {
-            return Ok(());
-        };
+        let slot = self.slot_or_insert(ctx)?;
         *self.descriptor.last_published.write() = Some(Arc::clone(&new_expr));
         let mut value = slot.value.write();
         value.generation += 1;
@@ -396,9 +381,7 @@ impl DynamicFilterPhysicalExpr {
     /// Marks this filter complete in the run of `ctx` and notifies the waiters
     /// of that run.
     pub fn mark_complete(&self, ctx: &EvaluateCtx) -> Result<()> {
-        let Some(slot) = self.slot_or_insert(ctx)? else {
-            return Ok(());
-        };
+        let slot = self.slot_or_insert(ctx)?;
         let mut value = slot.value.write();
         value.complete = true;
         slot.state_watch.send_replace(value.state());
@@ -417,11 +400,9 @@ impl DynamicFilterPhysicalExpr {
     /// `ctx`. It does not guarantee that the filter is complete.
     ///
     /// A producer may never update the filter if it has no consumers. Then
-    /// this method waits forever. Returns at once if `ctx` has no run state.
+    /// this method waits forever.
     pub async fn wait_update(&self, ctx: &EvaluateCtx) -> Result<()> {
-        let Some(slot) = self.slot_or_insert(ctx)? else {
-            return Ok(());
-        };
+        let slot = self.slot_or_insert(ctx)?;
         let mut rx = slot.state_watch.subscribe();
         let current_generation = rx.borrow_and_update().generation();
         let _ = rx
@@ -434,11 +415,9 @@ impl DynamicFilterPhysicalExpr {
     /// `ctx`. Returns at once if it is already complete.
     ///
     /// A producer may never complete the filter if it has no consumers. Then
-    /// this method waits forever. Returns at once if `ctx` has no run state.
+    /// this method waits forever.
     pub async fn wait_complete(&self, ctx: &EvaluateCtx) -> Result<()> {
-        let Some(slot) = self.slot_or_insert(ctx)? else {
-            return Ok(());
-        };
+        let slot = self.slot_or_insert(ctx)?;
         let mut rx = slot.state_watch.subscribe();
         let _ = rx
             .wait_for(|state| matches!(state, FilterState::Complete { .. }))
@@ -448,15 +427,12 @@ impl DynamicFilterPhysicalExpr {
 
     /// Subscribes to the updates of this filter in the run of `ctx`.
     ///
-    /// Returns `None` if the filter is already complete in that run, or if
-    /// `ctx` has no run state in a release build.
+    /// Returns `None` if the filter is already complete in that run.
     pub(crate) fn subscribe(
         &self,
         ctx: &EvaluateCtx,
     ) -> Result<Option<DynamicFilterSubscription>> {
-        let Some(slot) = self.slot_or_insert(ctx)? else {
-            return Ok(None);
-        };
+        let slot = self.slot_or_insert(ctx)?;
         let mut receiver = slot.state_watch.subscribe();
         // Only report updates that happen after the subscription.
         let state = *receiver.borrow_and_update();
@@ -538,10 +514,10 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
 
     fn snapshot_generation(&self, ctx: &EvaluateCtx) -> u64 {
         match ctx.run_state() {
-            Some(run_state) => run_state
+            Ok(run_state) => run_state
                 .get::<DynamicFilterSlot>(self.id())
                 .map_or(INITIAL_GENERATION, |slot| slot.value.read().generation),
-            None => INITIAL_GENERATION,
+            Err(_) => INITIAL_GENERATION,
         }
     }
 
@@ -724,7 +700,7 @@ mod test {
     use super::*;
 
     fn run_ctx() -> EvaluateCtx {
-        EvaluateCtx::new().with_run_state(Arc::new(RunState::new()))
+        EvaluateCtx::for_run(Arc::new(RunState::new()))
     }
 
     fn schema_ab() -> Arc<Schema> {
@@ -809,20 +785,24 @@ mod test {
     }
 
     #[test]
-    fn test_empty_ctx() {
+    fn test_planning_ctx_errors() {
         let schema = schema_ab();
         let filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![
             col("a", &schema).unwrap(),
         ]));
-        let result = filter.evaluate(&batch_ab(&schema), EvaluateCtx::empty());
-        if cfg!(debug_assertions) {
-            let err = result.unwrap_err().to_string();
-            assert!(err.contains("no RunState"), "{err}");
-            assert!(filter.update(EvaluateCtx::empty(), lit(false)).is_err());
-        } else {
-            let array = result.unwrap().into_array(3).unwrap();
-            assert_eq!(array.as_boolean().true_count(), 3);
-        }
+        let id = filter.expression_id().unwrap();
+        let planning = EvaluateCtx::planning();
+        let err = filter
+            .evaluate(&batch_ab(&schema), planning)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("EvaluateCtx::planning()"), "{err}");
+        assert!(
+            err.contains(&format!("DynamicFilterPhysicalExpr {id}")),
+            "{err}"
+        );
+        assert!(filter.update(planning, lit(false)).is_err());
+        assert!(filter.snapshot(planning).is_err());
     }
 
     #[test]

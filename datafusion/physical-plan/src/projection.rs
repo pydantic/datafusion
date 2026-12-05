@@ -25,6 +25,7 @@ use crate::{
     ChildrenPropertiesMode, DisplayFormatType, ExecutionPlan, PhysicalExpr,
     ReplaceChildrenOptions, validate_child_count,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -457,10 +458,12 @@ impl ExecutionPlan for ProjectionExec {
         );
 
         let projector = self.projector.with_metrics(&self.metrics, partition);
+        let eval_ctx = context.evaluate_ctx();
         Ok(Box::pin(ProjectionStream::new(
             projector,
             self.input.execute(partition, context)?,
             BaselineMetrics::new(&self.metrics, partition),
+            eval_ctx,
         )?))
     }
 
@@ -736,18 +739,20 @@ impl ProjectionStream {
         projector: Projector,
         input: SendableRecordBatchStream,
         baseline_metrics: BaselineMetrics,
+        eval_ctx: EvaluateCtx,
     ) -> Result<Self> {
         Ok(Self {
             projector,
             input,
             baseline_metrics,
+            eval_ctx,
         })
     }
 
     fn batch_project(&self, batch: &RecordBatch) -> Result<RecordBatch> {
         // Records time on drop
         let _timer = self.baseline_metrics.elapsed_compute().timer();
-        self.projector.project_batch(batch)
+        self.projector.project_batch(batch, &self.eval_ctx)
     }
 }
 
@@ -756,6 +761,7 @@ struct ProjectionStream {
     projector: Projector,
     input: SendableRecordBatchStream,
     baseline_metrics: BaselineMetrics,
+    eval_ctx: EvaluateCtx,
 }
 
 impl Stream for ProjectionStream {

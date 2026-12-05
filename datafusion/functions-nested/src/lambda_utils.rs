@@ -392,7 +392,7 @@ pub(crate) mod test_utils {
                 Arc::clone(schema.inner()),
                 vec![Arc::new(list.clone())],
             )?,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?
         .into_array(list.len())
     }
@@ -428,7 +428,7 @@ pub(crate) mod test_utils {
                 Arc::clone(schema.inner()),
                 vec![Arc::new(list.clone()), Arc::new(number)],
             )?,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?
         .into_array(list.len())
     }

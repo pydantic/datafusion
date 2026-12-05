@@ -368,7 +368,7 @@ unsafe extern "C" fn fmt_sql_fn_wrapper(expr: &FFI_PhysicalExpr) -> FFI_Result<S
 /// a new, empty run. A dynamic filter then reads as `true`, which keeps every
 /// row, and the debug check for a missing run state does not fire.
 fn foreign_call_ctx() -> EvaluateCtx {
-    EvaluateCtx::new().with_run_state(Arc::new(RunState::new()))
+    EvaluateCtx::for_run(Arc::new(RunState::new()))
 }
 
 unsafe extern "C" fn snapshot_fn_wrapper(
@@ -840,11 +840,11 @@ mod tests {
 
         assert_eq!(
             original
-                .evaluate(&rb, EvaluateCtx::empty())?
+                .evaluate(&rb, &EvaluateCtx::for_run(Arc::default()))?
                 .to_array(3)?
                 .as_ref(),
             foreign_expr
-                .evaluate(&rb, EvaluateCtx::empty())?
+                .evaluate(&rb, &EvaluateCtx::for_run(Arc::default()))?
                 .to_array(3)?
                 .as_ref()
         );
@@ -860,11 +860,19 @@ mod tests {
 
         assert_eq!(
             original
-                .evaluate_selection(&rb, &selection, EvaluateCtx::empty())?
+                .evaluate_selection(
+                    &rb,
+                    &selection,
+                    &EvaluateCtx::for_run(Arc::default())
+                )?
                 .to_array(3)?
                 .as_ref(),
             foreign_expr
-                .evaluate_selection(&rb, &selection, EvaluateCtx::empty())?
+                .evaluate_selection(
+                    &rb,
+                    &selection,
+                    &EvaluateCtx::for_run(Arc::default())
+                )?
                 .to_array(3)?
                 .as_ref()
         );
@@ -1020,10 +1028,10 @@ mod tests {
             vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
         )?;
         let result = foreign_expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(result.as_boolean().true_count(), 3);
-        let snapshot = foreign_expr.snapshot(EvaluateCtx::empty())?;
+        let snapshot = foreign_expr.snapshot(&EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(snapshot.map(|e| e.to_string()), Some("true".to_string()));
         Ok(())
     }
@@ -1032,7 +1040,7 @@ mod tests {
     fn ffi_physical_expr_snapshots() -> Result<(), DataFusionError> {
         let (original, foreign_expr) = create_test_expr();
 
-        let ctx = EvaluateCtx::empty();
+        let ctx = &EvaluateCtx::for_run(Arc::default());
         let left = original.snapshot(ctx)?;
         let right = foreign_expr.snapshot(ctx)?;
         assert_eq!(left, right);

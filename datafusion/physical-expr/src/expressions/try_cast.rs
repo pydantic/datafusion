@@ -399,7 +399,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 
@@ -450,7 +450,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 

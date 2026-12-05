@@ -63,7 +63,7 @@ pub(crate) fn test_ctx() -> datafusion_physical_expr_common::evaluate_ctx::Evalu
     use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
     use std::sync::{Arc, LazyLock};
     static CTX: LazyLock<EvaluateCtx> =
-        LazyLock::new(|| EvaluateCtx::new().with_run_state(Arc::new(RunState::new())));
+        LazyLock::new(|| EvaluateCtx::for_run(Arc::new(RunState::new())));
     CTX.clone()
 }
 

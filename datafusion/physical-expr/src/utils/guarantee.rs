@@ -431,7 +431,7 @@ fn project_struct_in_list(
         )
         .ok()?;
         let array = accessor
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, EvaluateCtx::planning())
             .ok()?
             .into_array_of_size(batch.num_rows())
             .ok()?;

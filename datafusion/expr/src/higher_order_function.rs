@@ -309,7 +309,7 @@ impl LambdaArgument {
             body,
             schema,
             captures,
-            evaluate_ctx: EvaluateCtx::default(),
+            evaluate_ctx: EvaluateCtx::planning().clone(),
         }
     }
 

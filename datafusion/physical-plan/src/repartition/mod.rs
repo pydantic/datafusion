@@ -1043,7 +1043,7 @@ impl BatchPartitioner {
                 indices: vec![vec![]; num_partitions],
             },
             timer,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
     }
 
@@ -1070,7 +1070,7 @@ impl BatchPartitioner {
                 next_idx: (input_partition * num_partitions) / num_input_partitions,
             },
             timer,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 
@@ -1159,7 +1159,7 @@ impl BatchPartitioner {
                 indices: vec![vec![]; num_partitions],
             },
             timer,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 
@@ -3543,7 +3543,7 @@ mod tests {
             )],
         )?;
 
-        let res = expr.evaluate(&batch, EvaluateCtx::empty())?;
+        let res = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };
@@ -3598,7 +3598,7 @@ mod tests {
             ],
         )?;
 
-        let res = expr.evaluate(&batch, EvaluateCtx::empty())?;
+        let res = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };
@@ -3634,7 +3634,7 @@ mod tests {
             vec![Arc::new(Int64Array::from(vec![Some(50), Some(200)]))],
         )?;
 
-        let res = expr.evaluate(&batch, EvaluateCtx::empty())?;
+        let res = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };

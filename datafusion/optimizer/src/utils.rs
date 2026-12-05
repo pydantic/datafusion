@@ -296,7 +296,7 @@ fn evaluate_expr_with_null_column<'a>(
         &execution_props,
         &PhysicalPlanningContext::default(),
     )?
-    .evaluate(&input_batch, EvaluateCtx::empty())
+    .evaluate(&input_batch, EvaluateCtx::planning())
 }
 
 /// No session timezone is threaded in here on purpose. This runs over a plan the

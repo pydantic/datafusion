@@ -825,7 +825,7 @@ impl<'a> WindowEvalContext<'a> {
     pub fn evaluate_ctx(&self) -> &'a EvaluateCtx {
         match self.evaluate_ctx {
             Some(ctx) => ctx,
-            None => EvaluateCtx::empty(),
+            None => EvaluateCtx::planning(),
         }
     }
 }

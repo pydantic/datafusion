@@ -3320,7 +3320,7 @@ mod tests {
         )
         .unwrap();
         let result = predicate
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap()
             .into_array(1)
             .unwrap();

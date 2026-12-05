@@ -30,7 +30,7 @@ fn do_bench(c: &mut Criterion, name: &str, values: ArrayRef, exprs: &[ScalarValu
     c.bench_function(name, |b| {
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })
@@ -259,7 +259,7 @@ fn do_bench_with_columns(
     c.bench_function(name, |b| {
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })

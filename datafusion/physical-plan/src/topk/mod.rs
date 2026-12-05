@@ -330,8 +330,8 @@ impl TopKDynamicFilters {
         let init =
             || RwLock::new(Self::new_with_topk_emitter_count(expr, topk_emitter_count));
         match ctx.run_state() {
-            Some(run_state) => run_state.get_or_insert_with(id, init),
-            None => Arc::new(init()),
+            Ok(run_state) => run_state.get_or_insert_with(id, init),
+            Err(_) => Arc::new(init()),
         }
     }
 
@@ -426,7 +426,7 @@ impl TopK {
             common_sort_prefix: Arc::from(common_sort_prefix),
             finished: false,
             filter,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
     }
 
@@ -1909,7 +1909,7 @@ impl<S: StoreSlots> PartitionedTopKCore<S> {
             .empty_rows(batch_size, ESTIMATED_BYTES_PER_ROW * batch_size);
 
         Ok(Self {
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
             emit_ranks: ranked_schema.is_some(),
             output_schema: ranked_schema.unwrap_or_else(|| Arc::clone(schema)),
             metrics: TopKMetrics::new(metrics, partition_id),
@@ -2905,7 +2905,7 @@ impl PartitionedTopKDenseRank {
             .empty_rows(batch_size, ESTIMATED_BYTES_PER_ROW * batch_size);
 
         Ok(Self {
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
             emit_ranks: ranked_schema.is_some(),
             output_schema: ranked_schema.unwrap_or_else(|| Arc::clone(schema)),
             metrics: TopKMetrics::new(metrics, partition_id),
@@ -3282,7 +3282,7 @@ mod tests {
     use std::sync::LazyLock;
 
     static TEST_CTX: LazyLock<EvaluateCtx> =
-        LazyLock::new(|| EvaluateCtx::new().with_run_state(Arc::new(RunState::new())));
+        LazyLock::new(|| EvaluateCtx::for_run(Arc::new(RunState::new())));
 
     fn test_ctx() -> EvaluateCtx {
         TEST_CTX.clone()

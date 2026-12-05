@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use datafusion_common::{Result, internal_err};
 use parking_lot::Mutex;
 
 /// A map of per-execution state, keyed by an entry type and a planner-stable
@@ -146,50 +147,66 @@ impl fmt::Debug for RunState {
 /// Context passed to [`PhysicalExpr::evaluate`] and
 /// [`PhysicalExpr::evaluate_selection`].
 ///
+/// A context is either for planning, where no execution exists (for example
+/// constant folding), or for one run of a plan, with that run's [`RunState`].
 /// The fields are private so that new fields do not break callers. Composite
 /// expressions pass the same `EvaluateCtx` to their children.
 ///
 /// ```
 /// # use std::sync::Arc;
 /// # use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
-/// // Callers without an execution context use the shared empty context.
-/// assert!(EvaluateCtx::empty().run_state().is_none());
+/// // Callers without an execution, such as constant folding, use planning mode.
+/// assert!(EvaluateCtx::planning().run_state().is_err());
 ///
-/// // Operators build a context from the run state of their `TaskContext`.
-/// let ctx = EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
-/// assert!(ctx.run_state().is_some());
+/// // Operators use the context of their run (`TaskContext::evaluate_ctx`).
+/// let ctx = EvaluateCtx::for_run(Arc::new(RunState::new()));
+/// assert!(ctx.run_state().is_ok());
 /// ```
 ///
 /// [`PhysicalExpr::evaluate`]: crate::physical_expr::PhysicalExpr::evaluate
 /// [`PhysicalExpr::evaluate_selection`]: crate::physical_expr::PhysicalExpr::evaluate_selection
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct EvaluateCtx {
-    run_state: Option<Arc<RunState>>,
+    mode: Mode,
 }
 
-static EMPTY: EvaluateCtx = EvaluateCtx { run_state: None };
+#[derive(Debug, Clone)]
+enum Mode {
+    Planning,
+    Run(Arc<RunState>),
+}
+
+static PLANNING: EvaluateCtx = EvaluateCtx {
+    mode: Mode::Planning,
+};
 
 impl EvaluateCtx {
-    /// Creates a context with no run state.
-    pub fn new() -> Self {
-        Self::default()
+    /// Returns the shared context for evaluation outside of any run, such as
+    /// constant folding while planning.
+    pub fn planning() -> &'static EvaluateCtx {
+        &PLANNING
     }
 
-    /// Returns a shared context with no run state, for tests and for callers
-    /// that evaluate outside of an execution (for example constant folding).
-    pub fn empty() -> &'static EvaluateCtx {
-        &EMPTY
+    /// Returns a context for the run that owns `run_state`.
+    pub fn for_run(run_state: Arc<RunState>) -> Self {
+        Self {
+            mode: Mode::Run(run_state),
+        }
     }
 
-    /// Sets the per-execution [`RunState`].
-    pub fn with_run_state(mut self, run_state: Arc<RunState>) -> Self {
-        self.run_state = Some(run_state);
-        self
-    }
-
-    /// Returns the per-execution [`RunState`], if the caller provided one.
-    pub fn run_state(&self) -> Option<&Arc<RunState>> {
-        self.run_state.as_ref()
+    /// Returns the [`RunState`] of the run.
+    ///
+    /// Returns an error in planning mode: an expression that needs per-run
+    /// state cannot be evaluated outside of a run.
+    pub fn run_state(&self) -> Result<&Arc<RunState>> {
+        match &self.mode {
+            Mode::Run(run_state) => Ok(run_state),
+            Mode::Planning => internal_err!(
+                "This expression needs the state of a run, but was evaluated \
+                 with EvaluateCtx::planning(). Pass the context of the run \
+                 (TaskContext::evaluate_ctx)"
+            ),
+        }
     }
 }
 

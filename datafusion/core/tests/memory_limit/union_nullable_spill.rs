@@ -137,7 +137,13 @@ async fn test_sort_union_repartition_spill_mixed_nullability() {
     while let Some(result) = stream.next().await {
         let batch = result.unwrap();
 
-        let batch = sort_batch(&batch, &sort_expr, None, EvaluateCtx::empty()).unwrap();
+        let batch = sort_batch(
+            &batch,
+            &sort_expr,
+            None,
+            &EvaluateCtx::for_run(Arc::default()),
+        )
+        .unwrap();
 
         total_rows += batch.num_rows();
         total_nulls += batch.column(1).null_count();

@@ -46,7 +46,7 @@ pub fn simplify_const_expr(
     }
 
     // Evaluate the expression
-    match expr.evaluate(batch, EvaluateCtx::empty()) {
+    match expr.evaluate(batch, EvaluateCtx::planning()) {
         Ok(ColumnarValue::Scalar(scalar)) => {
             Ok(Transformed::yes(Arc::new(Literal::new(scalar))))
         }

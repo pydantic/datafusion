@@ -274,7 +274,7 @@ async fn check_spill_preserves_merge_workspace_after_limit_decreases() -> Result
         &fixture.parent,
         &fixture.ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     assert_eq!(actual, expected);
     assert_released(&pool, &runtime).await;
@@ -386,7 +386,12 @@ async fn test_concat_sort_releases_unused_merge_workspace() -> Result<()> {
         .sum::<usize>();
     let concatenated = concat_batches(&schema, &batches)?;
     let concat_bytes = get_reserved_bytes_for_record_batch(&concatenated)?;
-    let expected = sort_batch(&concatenated, &ordering, None, EvaluateCtx::empty())?;
+    let expected = sort_batch(
+        &concatenated,
+        &ordering,
+        None,
+        &EvaluateCtx::for_run(Arc::default()),
+    )?;
     let headroom = 4096;
     let pool_capacity = input_bytes + headroom;
     // Concatenation breaks the aliases and needs more space than its inputs.
@@ -430,7 +435,7 @@ async fn test_disabled_spilling_does_not_reserve_merge_workspace() -> Result<()>
         &concat_batches(&schema, &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     let pool: Arc<dyn MemoryPool> = Arc::new(GreedyMemoryPool::new(16 * 1024));
     let runtime = RuntimeEnvBuilder::new()
@@ -496,11 +501,15 @@ async fn check_chunked_string_view_workspace(during_spill: bool) -> Result<()> {
 
     // Every chunk retains the long-string buffers. The ordinary sort
     // reservation must grow even though all input was already reserved.
-    let sorted_bytes =
-        sort_batch_chunked(&batches[0], &ordering, batch_size, EvaluateCtx::empty())?
-            .iter()
-            .map(get_record_batch_memory_size)
-            .sum::<usize>();
+    let sorted_bytes = sort_batch_chunked(
+        &batches[0],
+        &ordering,
+        batch_size,
+        &EvaluateCtx::for_run(Arc::default()),
+    )?
+    .iter()
+    .map(get_record_batch_memory_size)
+    .sum::<usize>();
     assert!(sorted_bytes > get_reserved_bytes_for_record_batch(&batches[0])?);
 
     // Leave no unreserved capacity: the sort must be able to use its workspace.
@@ -539,7 +548,7 @@ async fn check_chunked_string_view_workspace(during_spill: bool) -> Result<()> {
         &concat_batches(&schema, &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     assert_eq!(actual, expected);
     assert_eq!(actual.num_rows(), batch_count * rows);
@@ -572,8 +581,12 @@ async fn check_sort_preparation_workspace(consume_output: bool) -> Result<()> {
     )))]
     .into();
     let input_bytes = get_reserved_bytes_for_record_batch(&batch)?;
-    let sorted_batches =
-        sort_batch_chunked(&batch, &ordering, batch_size, EvaluateCtx::empty())?;
+    let sorted_batches = sort_batch_chunked(
+        &batch,
+        &ordering,
+        batch_size,
+        &EvaluateCtx::for_run(Arc::default()),
+    )?;
     // Each StringView output chunk retains the shared string buffers.
     // Summing the per-batch estimates counts those buffers once per chunk.
     let sorted_bytes = sorted_batches
@@ -625,7 +638,7 @@ async fn check_sort_preparation_workspace(consume_output: bool) -> Result<()> {
             &concat_batches(&batch.schema(), &[batch.clone(), batch.clone()])?,
             &ordering,
             None,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?;
         assert_eq!(concat_batches(&batch.schema(), &output)?, expected);
     } else {
@@ -665,7 +678,7 @@ async fn test_sort_preparation_keeps_output_reserved() -> Result<()> {
         &batches[0],
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?) * batches.len();
     // Reserve the merge's cursor memory alongside the sorted batches.
     let merge_workspace = sorted_bytes;
@@ -703,7 +716,7 @@ async fn test_sort_preparation_keeps_output_reserved() -> Result<()> {
         &concat_batches(&batches[0].schema(), &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     assert_eq!(concat_batches(&batches[0].schema(), &output)?, expected);
     drop(sorter);
@@ -863,7 +876,7 @@ async fn check_merge_exprs(
         &concat_batches(&schema, &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     assert_eq!(concat_batches(&schema, &output)?, expected);
     drop(sorter);
@@ -972,12 +985,15 @@ async fn test_single_batch_spill_preserves_workspace_after_limit_decreases() -> 
     let sorted_bytes = batches
         .iter()
         .map(|batch| {
-            Ok(
-                sort_batch_chunked(batch, &ordering, batch_size, EvaluateCtx::empty())?
-                    .iter()
-                    .map(get_record_batch_memory_size)
-                    .sum::<usize>(),
-            )
+            Ok(sort_batch_chunked(
+                batch,
+                &ordering,
+                batch_size,
+                &EvaluateCtx::for_run(Arc::default()),
+            )?
+            .iter()
+            .map(get_record_batch_memory_size)
+            .sum::<usize>())
         })
         .collect::<Result<Vec<_>>>()?;
     assert!(sorted_bytes[0] > input_bytes[0]);
@@ -1029,7 +1045,7 @@ async fn test_single_batch_spill_preserves_workspace_after_limit_decreases() -> 
         &concat_batches(&schema, &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     assert_eq!(actual, expected);
     assert_eq!(actual.num_rows(), 2 * rows - batch_size);
@@ -1083,7 +1099,7 @@ async fn test_chunked_dictionary_sort_can_use_workspace_with_defaults() -> Resul
         &batches[0],
         &ordering,
         options.batch_size.get(),
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?
     .iter()
     .map(get_record_batch_memory_size)
@@ -1120,7 +1136,7 @@ async fn test_chunked_dictionary_sort_can_use_workspace_with_defaults() -> Resul
         &concat_batches(&schema, &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     // RecordBatch equality compares dictionary values, so this checks payloads
     // as well as keys without depending on the dictionary's physical encoding.
@@ -1163,7 +1179,7 @@ async fn test_overlapping_final_outputs_release_unused_workspace() -> Result<()>
         &concat_batches(&schema, &batches)?,
         &ordering,
         None,
-        EvaluateCtx::empty(),
+        &EvaluateCtx::for_run(Arc::default()),
     )?;
     let pool = AdjustablePool::new(capacity);
     let runtime = RuntimeEnvBuilder::new()
@@ -1298,8 +1314,13 @@ async fn check_final_spilled_merge_releases_unused_workspace(
             .iter()
             .all(|spill| spill.max_record_batch_memory == large_spill_bytes)
     );
-    let tail_spill_bytes =
-        sort_batch(&tail, &ordering, None, EvaluateCtx::empty())?.get_sliced_size()?;
+    let tail_spill_bytes = sort_batch(
+        &tail,
+        &ordering,
+        None,
+        &EvaluateCtx::for_run(Arc::default()),
+    )?
+    .get_sliced_size()?;
     let single_buffer_bytes = if intermediate {
         4 * large_spill_bytes // Two intermediate files remain for the final merge.
     } else {
@@ -1362,7 +1383,12 @@ async fn check_final_spilled_merge_releases_unused_workspace(
     let second_output: Vec<RecordBatch> = second_stream.try_collect().await?;
     assert_eq!(
         concat_batches(&schema, &second_output)?,
-        sort_batch(&next_batch, &ordering, None, EvaluateCtx::empty())?
+        sort_batch(
+            &next_batch,
+            &ordering,
+            None,
+            &EvaluateCtx::for_run(Arc::default())
+        )?
     );
 
     let mut first_output = vec![first_batch];
@@ -1375,7 +1401,7 @@ async fn check_final_spilled_merge_releases_unused_workspace(
             &concat_batches(&schema, &original)?,
             &ordering,
             None,
-            EvaluateCtx::empty()
+            &EvaluateCtx::for_run(Arc::default())
         )?
     );
     // EOF must release resources even while the exhausted outer stream lives.
@@ -1421,8 +1447,12 @@ async fn test_single_batch_spill_returns_live_workspace_loan_on_drop() -> Result
     )))]
     .into();
     let input_bytes = get_reserved_bytes_for_record_batch(&batch)?;
-    let expected =
-        sort_batch_chunked(&batch, &ordering, batch_size, EvaluateCtx::empty())?;
+    let expected = sort_batch_chunked(
+        &batch,
+        &ordering,
+        batch_size,
+        &EvaluateCtx::for_run(Arc::default()),
+    )?;
     let sorted_bytes = expected
         .iter()
         .map(get_record_batch_memory_size)
@@ -1574,7 +1604,7 @@ async fn test_final_spilled_merge_leaves_headroom(#[case] siblings: bool) -> Res
             &fixture.parent,
             &fixture.ordering,
             None,
-            EvaluateCtx::empty()
+            &EvaluateCtx::for_run(Arc::default())
         )?
     );
     drop(stream);

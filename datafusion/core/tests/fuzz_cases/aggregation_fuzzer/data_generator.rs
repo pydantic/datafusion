@@ -138,7 +138,12 @@ impl DatasetGenerator {
                 .map(|key| col(key, schema).map(PhysicalSortExpr::new_default))
                 .collect::<Result<Vec<_>>>()?;
             let batch = if let Some(ordering) = LexOrdering::new(sort_exprs) {
-                sort_batch(&base_batch, &ordering, None, EvaluateCtx::empty())?
+                sort_batch(
+                    &base_batch,
+                    &ordering,
+                    None,
+                    &EvaluateCtx::for_run(std::sync::Arc::default()),
+                )?
             } else {
                 base_batch.clone()
             };

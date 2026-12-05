@@ -165,7 +165,9 @@ fn evaluate_physical_boolean_expr(
     physical_expr: Arc<dyn datafusion_physical_expr::PhysicalExpr>,
     batch: &RecordBatch,
 ) -> Vec<Option<bool>> {
-    let value = physical_expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
+    let value = physical_expr
+        .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
+        .unwrap();
     let array = value.into_array(batch.num_rows()).unwrap();
     array
         .as_any()

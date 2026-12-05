@@ -384,7 +384,7 @@ impl MemorySourceConfig {
                     .map(|i| {
                         let expr = &data[i][j];
                         let result =
-                            expr.evaluate(&placeholder_batch, EvaluateCtx::empty())?;
+                            expr.evaluate(&placeholder_batch, EvaluateCtx::planning())?;
 
                         match result {
                             ColumnarValue::Scalar(scalar) => Ok(scalar),

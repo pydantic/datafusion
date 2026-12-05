@@ -80,7 +80,7 @@ fn evaluate_list(
     let scalars = list
         .iter()
         .map(|expr| {
-            expr.evaluate(batch, EvaluateCtx::empty())
+            expr.evaluate(batch, EvaluateCtx::planning())
                 .and_then(|r| match r {
                     ColumnarValue::Array(_) => {
                         exec_err!("InList expression must evaluate to a scalar")
@@ -639,7 +639,7 @@ mod tests {
             let col_expr = $COL;
             let expr = in_list(Arc::clone(&col_expr), $LIST, $NEGATED, $SCHEMA).unwrap();
             let result = expr
-                .evaluate(&$BATCH, EvaluateCtx::empty())?
+                .evaluate(&$BATCH, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array($BATCH.num_rows())
                 .expect("Failed to convert to array");
             let result = as_boolean_array(&result);
@@ -651,7 +651,7 @@ mod tests {
                 fmt_sql(expr.as_ref()),
                 fmt_sql(col_expr.as_ref()),
                 col_expr
-                    .evaluate(&$BATCH, EvaluateCtx::empty())?
+                    .evaluate(&$BATCH, &EvaluateCtx::for_run(Arc::default()))?
                     .into_array($BATCH.num_rows())
                     .unwrap()
             );
@@ -1308,7 +1308,7 @@ mod tests {
 
             let expr = in_list(needle, list, &false, &schema)?;
             let result = expr
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             assert_eq!(
                 as_boolean_array(&result),
@@ -1803,7 +1803,7 @@ mod tests {
 
         // Evaluate the expression
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
 
@@ -1839,7 +1839,7 @@ mod tests {
         ));
 
         let result_not = expr_not
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result_not = as_boolean_array(&result_not);
 
@@ -1969,7 +1969,7 @@ mod tests {
 
         // Evaluate the expression
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
 
@@ -2096,7 +2096,7 @@ mod tests {
         )?) as Arc<dyn PhysicalExpr>;
         let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![Arc::new(a)])?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
 
@@ -2128,7 +2128,7 @@ mod tests {
 
         let batch = RecordBatch::try_new(Arc::new(schema.clone()), vec![Arc::new(a)])?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
 
@@ -2167,7 +2167,7 @@ mod tests {
          -> Result<()> {
             let in_expr = in_list(expr, list, &false, schema.as_ref())?;
             let result = in_expr
-                .evaluate(batch, EvaluateCtx::empty())?
+                .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             let result = as_boolean_array(&result);
             assert_eq!(result, &BooleanArray::from(expected));
@@ -2365,7 +2365,7 @@ mod tests {
          -> Result<()> {
             let in_expr = in_list(expr, list, &negated, schema.as_ref())?;
             let result = in_expr
-                .evaluate(batch, EvaluateCtx::empty())?
+                .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             let result = as_boolean_array(&result);
             let expected_array = BooleanArray::from(expected);
@@ -2475,7 +2475,7 @@ mod tests {
          -> Result<()> {
             let in_expr = in_list(expr, list, &negated, schema_str.as_ref())?;
             let result = in_expr
-                .evaluate(&batch_str, EvaluateCtx::empty())?
+                .evaluate(&batch_str, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch_str.num_rows())?;
             let result = as_boolean_array(&result);
             let expected_array = BooleanArray::from(expected);
@@ -2565,7 +2565,7 @@ mod tests {
                 schema.as_ref(),
             )?;
             let result = expr
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             let result = as_boolean_array(&result);
             assert_eq!(result, &BooleanArray::from(expected));
@@ -2676,7 +2676,9 @@ mod tests {
         let batch = RecordBatch::try_new(Arc::new(schema), vec![dict_array])?;
 
         // Expected: [100 IN (100,200,300), 200 IN (100,200,300), 500 IN (100,200,300)] = [true, true, false]
-        let result = expr.evaluate(&batch, EvaluateCtx::empty())?.into_array(3)?;
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(3)?;
         let result = as_boolean_array(&result);
         assert_eq!(result, &BooleanArray::from(vec![true, true, false]));
         Ok(())
@@ -3226,7 +3228,7 @@ mod tests {
         )?;
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(
             as_boolean_array(&result),
@@ -3267,7 +3269,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(
@@ -3304,7 +3306,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: 1 IN (1, 99) → true
@@ -3338,7 +3340,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: "x" IN ("x") → true
@@ -3368,7 +3370,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, true);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: 1 NOT IN (1) → false
@@ -3395,7 +3397,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: 1 IN (NULL, 1) → true (true OR null = true)
@@ -3425,7 +3427,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: NaN IN (NaN) → true
@@ -3463,7 +3465,7 @@ mod tests {
             ] {
                 let expr = make_in_list_with_columns(left, vec![right], false);
                 let result = expr
-                    .evaluate(&batch, EvaluateCtx::empty())?
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                     .into_array(batch.num_rows())?;
                 assert_eq!(
                     as_boolean_array(&result),
@@ -3501,7 +3503,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(result, &BooleanArray::from(vec![true, true, true]));
@@ -3533,7 +3535,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: 1 IN (1, 99) → true
@@ -3597,7 +3599,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, false);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: {1,"a"} IN ({1,"a"}, {9,"z"}) → true  (matches b)
@@ -3615,7 +3617,7 @@ mod tests {
         let expr = make_in_list_with_columns(col_a, list, true);
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // row 0: {1,"a"} NOT IN ({1,"a"}, {9,"z"}) → false
@@ -3660,7 +3662,7 @@ mod tests {
         )?) as Arc<dyn PhysicalExpr>;
         let batch = RecordBatch::try_new(Arc::new(schema), vec![needle])?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         Ok(as_boolean_array(&result).clone())
     }
@@ -3876,7 +3878,7 @@ mod tests {
         let col_a = col("a", &schema)?;
         let expr = InListExpr::try_new_from_array(col_a, haystack, false, &schema)?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(
@@ -3932,7 +3934,7 @@ mod tests {
         let col_a = col("a", &schema)?;
         let expr = InListExpr::try_new_from_array(col_a, haystack, true, &schema)?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(
@@ -3959,7 +3961,7 @@ mod tests {
         let col_a = col("a", &schema)?;
         let expr = InListExpr::try_new_from_array(col_a, haystack, false, &schema)?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(
@@ -3986,7 +3988,7 @@ mod tests {
         let col_a = col("a", &schema)?;
         let expr = InListExpr::try_new_from_array(col_a, haystack, false, &schema)?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(
@@ -4009,7 +4011,7 @@ mod tests {
         let col_a = col("a", &schema)?;
         let expr = InListExpr::try_new_from_array(col_a, haystack, false, &schema)?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(
@@ -4086,7 +4088,7 @@ mod tests {
             &schema,
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         // {1,"a"} -> true, {2,"b"} -> false, NULL -> NULL, {4,"d"} -> true
@@ -4098,7 +4100,7 @@ mod tests {
         // Negated path
         let expr = InListExpr::try_new_from_array(col_a, haystack, true, &schema)?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_boolean_array(&result);
         assert_eq!(

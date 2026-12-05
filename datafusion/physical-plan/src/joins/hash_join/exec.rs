@@ -4669,7 +4669,7 @@ mod tests {
             None,
             Count::new(),
             BuildMode::Ordinary,
-            EvaluateCtx::new(),
+            EvaluateCtx::for_run(Arc::default()),
         )
         .await?
         .into_legacy_left_data();
@@ -7739,10 +7739,10 @@ mod tests {
         let join_hash_map = JoinHashMapU64::new(hashmap_left, next);
 
         let left_keys_values = key_column
-            .evaluate(&left, EvaluateCtx::empty())?
+            .evaluate(&left, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(left.num_rows())?;
         let right_keys_values = key_column
-            .evaluate(&right, EvaluateCtx::empty())?
+            .evaluate(&right, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(right.num_rows())?;
         let mut hashes_buffer = vec![0; right.num_rows()];
         create_hashes([&right_keys_values], &random_state, &mut hashes_buffer)?;
@@ -7805,10 +7805,10 @@ mod tests {
         let join_hash_map = JoinHashMapU32::new(hashmap_left, next);
 
         let left_keys_values = key_column
-            .evaluate(&left, EvaluateCtx::empty())?
+            .evaluate(&left, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(left.num_rows())?;
         let right_keys_values = key_column
-            .evaluate(&right, EvaluateCtx::empty())?
+            .evaluate(&right, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(right.num_rows())?;
         let mut hashes_buffer = vec![0; right.num_rows()];
         create_hashes([&right_keys_values], &random_state, &mut hashes_buffer)?;

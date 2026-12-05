@@ -546,7 +546,7 @@ fn evaluate_with_range_value(
 
     match rewritten
         .data
-        .evaluate(create_dummy_batch().ok()?, EvaluateCtx::empty())
+        .evaluate(create_dummy_batch().ok()?, EvaluateCtx::planning())
         .ok()?
     {
         ColumnarValue::Scalar(value) => Some(value),
@@ -1652,7 +1652,7 @@ mod tests {
                 let input = Arc::new(PrimitiveArray::<T>::from_iter(values));
                 let batch = RecordBatch::try_new(Arc::clone(schema), vec![input])?;
                 let output = function
-                    .evaluate(&batch, EvaluateCtx::empty())?
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                     .into_array(batch.num_rows())?;
                 (0..output.len())
                     .map(|i| ScalarValue::try_from_array(&output, i))

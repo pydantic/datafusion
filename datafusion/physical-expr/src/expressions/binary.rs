@@ -1903,7 +1903,7 @@ mod tests {
             RecordBatch::try_new(Arc::new(schema), vec![Arc::new(a), Arc::new(b)])?;
 
         let result = lt
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.len(), 5);
@@ -1950,7 +1950,7 @@ mod tests {
         assert_eq!("a@0 < b@1 OR a@0 = b@1", format!("{expr}"));
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.len(), 5);
@@ -1998,7 +1998,7 @@ mod tests {
 
             // compute
             let result = expression
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())
                 .expect("Failed to convert to array");
 
@@ -3676,7 +3676,7 @@ mod tests {
             binary_op(col("a", &schema)?, op, col("b", &schema)?, &schema)?;
         let batch = RecordBatch::try_new(schema, data)?;
         let result = arithmetic_op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -3695,7 +3695,7 @@ mod tests {
         let arithmetic_op = binary_op(col("a", &schema)?, op, lit, &schema)?;
         let batch = RecordBatch::try_new(schema, data)?;
         let result = arithmetic_op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -3714,7 +3714,7 @@ mod tests {
         let data: Vec<ArrayRef> = vec![Arc::clone(left), Arc::clone(right)];
         let batch = RecordBatch::try_new(Arc::clone(schema), data)?;
         let result = op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -3734,7 +3734,7 @@ mod tests {
         let op = binary_op(scalar, op, col("a", schema)?, schema)?;
         let batch = RecordBatch::try_new(Arc::clone(schema), vec![Arc::clone(arr)])?;
         let result = op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.as_ref(), expected);
@@ -3754,7 +3754,7 @@ mod tests {
         let op = binary_op(col("a", schema)?, op, scalar, schema)?;
         let batch = RecordBatch::try_new(Arc::clone(schema), vec![Arc::clone(arr)])?;
         let result = op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.as_ref(), expected);
@@ -3939,7 +3939,7 @@ mod tests {
                 let batch =
                     RecordBatch::try_new(Arc::clone(schema), vec![Arc::clone(array)])?;
                 Ok(expr
-                    .evaluate(&batch, EvaluateCtx::empty())?
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                     .into_array(batch.num_rows())
                     .expect("Failed to convert to array"))
             };
@@ -4005,7 +4005,9 @@ mod tests {
             &schema,
         )?;
         let batch = RecordBatch::try_new(Arc::new(schema), vec![a, b])?;
-        let err = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap_err();
+        let err = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap_err();
         assert_contains!(err.to_string(), "failed to downcast array");
 
         Ok(())
@@ -4551,7 +4553,7 @@ mod tests {
             .unwrap();
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .expect("evaluation")
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
@@ -5034,7 +5036,7 @@ mod tests {
         let data: Vec<ArrayRef> = vec![Arc::clone(left), Arc::clone(right)];
         let batch = RecordBatch::try_new(Arc::clone(schema), data)?;
         let result = arithmetic_op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
 
@@ -5586,7 +5588,7 @@ mod tests {
         .with_fail_on_overflow(true);
 
         // evaluate expression
-        let result = expr.evaluate(&batch, EvaluateCtx::empty());
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
         assert!(
             result
                 .err()
@@ -5617,7 +5619,7 @@ mod tests {
         .with_fail_on_overflow(true);
 
         // evaluate expression
-        let result = expr.evaluate(&batch, EvaluateCtx::empty());
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
         assert!(
             result
                 .err()
@@ -5648,7 +5650,7 @@ mod tests {
         .with_fail_on_overflow(true);
 
         // evaluate expression
-        let result = expr.evaluate(&batch, EvaluateCtx::empty());
+        let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()));
         assert!(
             result
                 .err()
@@ -5671,7 +5673,7 @@ mod tests {
         let op = similar_to(negated, case_insensitive, col("a", schema)?, lit(pattern))?;
         let batch = RecordBatch::try_new(Arc::clone(schema), vec![Arc::new(a)])?;
         let result = op
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         assert_eq!(result.as_ref(), expected);
@@ -5885,7 +5887,9 @@ mod tests {
             col("pattern", &schema).unwrap(),
         )
         .unwrap();
-        let result = op.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let result = op
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         let result_array = result.into_array(batch.num_rows()).unwrap();
         let result = as_boolean_array(&result_array).unwrap();
         assert!(result.value(0)); // "abc" ~ ^(?:a(?s:.*))$
@@ -5906,7 +5910,7 @@ mod tests {
         .unwrap();
         let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(a)]).unwrap();
         let result = op
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap()
             .into_array(batch.num_rows())
             .unwrap();
@@ -6260,7 +6264,9 @@ mod tests {
 
         // op: OR left: all true
         let left_expr = logical2physical(&logical_col("a").gt(expr_lit(0)), &schema);
-        let left_value = left_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let left_value = left_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         assert!(matches!(
             check_short_circuit_for_or(&left_value, false),
             ShortCircuitStrategy::ReturnLeft
@@ -6269,7 +6275,9 @@ mod tests {
         // 20% false: OR can pre-select the false rows.
         let left_expr: Arc<dyn PhysicalExpr> =
             logical2physical(&logical_col("a").gt(expr_lit(2)), &schema);
-        let left_value = left_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let left_value = left_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         let ColumnarValue::Array(array) = &left_value else {
             panic!("Expected ColumnarValue::Array");
         };
@@ -6292,7 +6300,9 @@ mod tests {
         // 60% false: OR falls back to normal evaluation.
         let left_expr: Arc<dyn PhysicalExpr> =
             logical2physical(&logical_col("a").gt(expr_lit(4)), &schema);
-        let left_value = left_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let left_value = left_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         assert!(matches!(
             check_short_circuit_for_or(&left_value, false),
             ShortCircuitStrategy::None
@@ -6329,7 +6339,7 @@ mod tests {
         // Case: Mixed values with nulls, 60% not true: OR falls back to normal evaluation
         let mixed_nulls = logical2physical(&logical_col("c"), &schema_nullable);
         let mixed_nulls_value = mixed_nulls
-            .evaluate(&batch_nullable, EvaluateCtx::empty())
+            .evaluate(&batch_nullable, &EvaluateCtx::for_run(Arc::default()))
             .unwrap();
         assert!(matches!(
             check_short_circuit_for_or(&mixed_nulls_value, false),
@@ -6346,7 +6356,7 @@ mod tests {
 
         let null_expr = logical2physical(&logical_col("e"), &null_batch.schema());
         let null_value = null_expr
-            .evaluate(&null_batch, EvaluateCtx::empty())
+            .evaluate(&null_batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap();
 
         // All nulls shouldn't short-circuit for OR
@@ -6501,7 +6511,9 @@ mod tests {
 
         let expr = logical2physical(&logical_col("c").and(expr_lit(true)), &schema);
 
-        let result = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         let ColumnarValue::Array(result_arr) = result else {
             panic!("Expected ColumnarValue::Array");
         };
@@ -6527,7 +6539,9 @@ mod tests {
 
         let expr = logical2physical(&logical_col("c").or(expr_lit(false)), &schema);
 
-        let result = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let result = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         let ColumnarValue::Array(result_arr) = result else {
             panic!("Expected ColumnarValue::Array");
         };
@@ -6604,7 +6618,7 @@ mod tests {
                 let expr =
                     logical2physical(&logical_col("c").or(logical_col("d")), &schema);
                 let result = expr
-                    .evaluate(&batch, EvaluateCtx::empty())
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
                     .unwrap()
                     .into_array(c.len())
                     .unwrap();
@@ -6791,7 +6805,7 @@ mod tests {
                     balanced_and(&conjuncts),
                 ] {
                     let result = expr
-                        .evaluate(&batch, EvaluateCtx::empty())?
+                        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                         .into_array(num_rows)?;
                     assert_eq!(&expected, result.as_boolean(), "{expr}");
                 }
@@ -6822,7 +6836,7 @@ mod tests {
             balanced_and(&recorded),
         ] {
             let result = expr
-                .evaluate(batch, EvaluateCtx::empty())?
+                .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             let log = std::mem::take(&mut *log.lock().unwrap());
             let (ids, rows): (Vec<_>, Vec<_>) = log.into_iter().unzip();
@@ -6932,7 +6946,7 @@ mod tests {
             balanced_and(&conjuncts),
         ] {
             let result = expr
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             assert_eq!(&expected, result.as_boolean(), "{expr}");
         }
@@ -7061,7 +7075,9 @@ mod tests {
             BinaryExpr::new(Arc::clone(&a), Operator::And, Arc::clone(&b)),
             BinaryExpr::new(b, Operator::And, a),
         ] {
-            let err = expr.evaluate(&batch, EvaluateCtx::empty()).unwrap_err();
+            let err = expr
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                .unwrap_err();
             assert_contains!(err.to_string(), "Cannot evaluate AND with a Int32 operand");
         }
         Ok(())
@@ -7115,9 +7131,10 @@ mod tests {
                                 // duplicating its checked and wrapping arithmetic.
                                 let runtime = BinaryExpr::new(lit(a), op, lit(b))
                                     .with_fail_on_overflow(checked);
-                                let result = match runtime
-                                    .evaluate(&batch, EvaluateCtx::empty())
-                                {
+                                let result = match runtime.evaluate(
+                                    &batch,
+                                    &EvaluateCtx::for_run(Arc::default()),
+                                ) {
                                     Ok(value) => value.into_array(1).unwrap(),
                                     Err(error) => {
                                         assert!(
@@ -7270,7 +7287,7 @@ mod tests {
         )
         .unwrap();
         let actual = expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap()
             .into_array(2)
             .unwrap();
@@ -7462,7 +7479,9 @@ mod tests {
         let eq_expr =
             binary_expr(Arc::clone(&a), Operator::Eq, Arc::clone(&b), &schema).unwrap();
 
-        let eq_result = eq_expr.evaluate(&batch, EvaluateCtx::empty()).unwrap();
+        let eq_result = eq_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .unwrap();
         let expected =
             BooleanArray::from_iter(vec![Some(true), Some(true), Some(true), Some(true)]);
         assert_eq!(eq_result.into_array(4).unwrap().as_boolean(), &expected);
@@ -7862,7 +7881,7 @@ mod tests {
             batch: &RecordBatch,
         ) -> Result<BooleanArray> {
             let result = expr
-                .evaluate(batch, EvaluateCtx::empty())?
+                .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             Ok(result.as_boolean().clone())
         }

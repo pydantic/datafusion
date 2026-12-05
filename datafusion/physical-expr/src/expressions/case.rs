@@ -1824,7 +1824,7 @@ fn evaluate_predicate(predicate: &Arc<dyn PhysicalExpr>) -> Result<NullableInter
     )?;
 
     // Evaluate the predicate and interpret the result as a boolean
-    let result = match predicate.evaluate(&batch, EvaluateCtx::empty()) {
+    let result = match predicate.evaluate(&batch, EvaluateCtx::planning()) {
         Err(_) => {
             if let Some(expr) = predicate.downcast_ref::<BinaryExpr>()
                 && matches!(expr.op(), Operator::And | Operator::Or)
@@ -1982,7 +1982,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2021,7 +2021,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2061,7 +2061,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2101,7 +2101,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2140,7 +2140,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2171,7 +2171,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2206,7 +2206,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -2247,7 +2247,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -2284,7 +2284,7 @@ mod tests {
         )?;
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(123), None, None, Some(456)]);
@@ -2313,7 +2313,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(1), Some(20), Some(30), Some(40)]);
@@ -2343,7 +2343,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(1), Some(20), Some(30), Some(40)]);
@@ -2380,7 +2380,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_float64_array(&result)?;
         assert_eq!(result.len(), batch.num_rows());
@@ -2472,7 +2472,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(as_int32_array(&result)?, &Int32Array::from(vec![0, 1]));
         Ok(())
@@ -2553,7 +2553,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(
             as_int32_array(&result)?,
@@ -2585,7 +2585,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(
             as_int32_array(&result)?,
@@ -2666,7 +2666,7 @@ mod tests {
         )?;
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(
             as_int32_array(&result)?,
@@ -2726,7 +2726,7 @@ mod tests {
                 assert_eq!(projected.projection, vec![0]);
                 assert_eq!(projected.precomputed, vec![s_a, s_b]);
                 let projected_batch = projected
-                    .project_batch(&batch, EvaluateCtx::empty())?
+                    .project_batch(&batch, &EvaluateCtx::for_run(Arc::default()))?
                     .expect("batch should be projected");
                 assert_eq!(projected_batch.schema().metadata(), &metadata);
             }
@@ -2734,7 +2734,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(10), Some(200), None, Some(400)]);
@@ -2768,7 +2768,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_string_array(&result);
         let expected = StringArray::from(vec![Some("p"), None, None, Some("four")]);
@@ -2810,7 +2810,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(100), Some(20), Some(300), Some(13)]);
@@ -2846,7 +2846,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected =
@@ -2889,7 +2889,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_int32_array(&result)?;
         let expected = Int32Array::from(vec![Some(100), Some(20), None, Some(40)]);
@@ -2931,7 +2931,7 @@ mod tests {
         }
 
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let expected = StructArray::try_new(
             batch.column(1).as_struct().fields().clone(),
@@ -3005,7 +3005,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -3040,7 +3040,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3114,7 +3114,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result)?;
@@ -3149,7 +3149,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3184,7 +3184,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3215,7 +3215,7 @@ mod tests {
 
         // many rows
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3235,7 +3235,7 @@ mod tests {
         let batch =
             RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(expected.clone())])?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3262,7 +3262,7 @@ mod tests {
             schema.as_ref(),
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result =
@@ -3292,7 +3292,7 @@ mod tests {
         // SELECT CASE WHEN (NULL AND a = 'foo') THEN a ELSE NULL END
         let expr = Arc::new(CaseExpr::try_new(None, vec![(when, then)], None)?);
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_string_array(&result);
@@ -3551,7 +3551,7 @@ mod tests {
         ));
         let expr = CaseExpr::try_new(None, vec![(predicate, make_col("c2", 1))], None)?;
         assert_matches!(expr.eval_method, EvalMethod::InfallibleExprOrNull);
-        match expr.evaluate(&batch, EvaluateCtx::empty())? {
+        match expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))? {
             ColumnarValue::Array(array) => {
                 assert_eq!(1000, array.len());
                 assert_eq!(785, array.null_count());
@@ -3579,7 +3579,7 @@ mod tests {
             EvalMethod::ExpressionOrExpression(_)
         ));
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let result = as_int32_array(&result).expect("failed to downcast to Int32Array");
@@ -3798,7 +3798,7 @@ mod tests {
             ],
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         assert_eq!(result.null_count() > 0, nullable);
         Ok(())
@@ -3847,7 +3847,10 @@ mod tests {
             .nullable(&schema)
             .expect_err("invalid predicates must fail nullability inference");
         assert!(error.to_string().contains("invalid"), "{error}");
-        assert!(expr.evaluate(&batch, EvaluateCtx::empty()).is_err());
+        assert!(
+            expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                .is_err()
+        );
         Ok(())
     }
 
@@ -4111,7 +4114,7 @@ mod tests {
         );
 
         let actual = expr
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
             .expect("failed to evaluate case")
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");

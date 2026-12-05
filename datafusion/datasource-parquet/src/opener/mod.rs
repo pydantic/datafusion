@@ -555,6 +555,7 @@ impl DecoderReadPlans {
             metadata.parquet_schema(),
             &prepared.output_schema,
             prepared.virtual_state.as_deref(),
+            prepared.eval_ctx.clone(),
         )?;
         let pushdown_predicate = prepared
             .pushdown_filters

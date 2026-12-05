@@ -42,7 +42,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         let expr = is_null("c1", 0);
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })
@@ -52,7 +52,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         let expr = is_null("c2", 1);
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })
@@ -62,7 +62,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         let expr = is_null("c3", 2);
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })
@@ -72,7 +72,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         let expr = is_not_null("c1", 0);
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })
@@ -82,7 +82,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         let expr = is_not_null("c2", 1);
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })
@@ -92,7 +92,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         let expr = is_not_null("c3", 2);
         b.iter(|| {
             black_box(
-                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
                     .unwrap(),
             )
         })

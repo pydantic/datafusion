@@ -376,7 +376,7 @@ fn criterion_benchmark(c: &mut Criterion) {
                         matches!(profile, Profile::ListNull),
                     );
                     let output = expr
-                        .evaluate(&batch, EvaluateCtx::empty())
+                        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
                         .unwrap()
                         .into_array(batch.num_rows())
                         .unwrap();
@@ -388,8 +388,11 @@ fn criterion_benchmark(c: &mut Criterion) {
                     group.bench_function(case, |b| {
                         b.iter(|| {
                             black_box(
-                                expr.evaluate(black_box(&batch), EvaluateCtx::empty())
-                                    .unwrap(),
+                                expr.evaluate(
+                                    black_box(&batch),
+                                    &EvaluateCtx::for_run(Arc::default()),
+                                )
+                                .unwrap(),
                             )
                         })
                     });

@@ -220,7 +220,7 @@ impl MultiLevelMergeBuilder {
             size_intermediate_merges: false,
             enable_round_robin_tie_breaker,
             fetch,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 

@@ -616,8 +616,8 @@ impl SharedBuildAccumulator {
     /// become no-ops.
     fn eval_ctx(&self) -> EvaluateCtx {
         match self.run_state.upgrade() {
-            Some(run_state) => EvaluateCtx::new().with_run_state(run_state),
-            None => EvaluateCtx::new(),
+            Some(run_state) => EvaluateCtx::for_run(run_state),
+            None => EvaluateCtx::planning().clone(),
         }
     }
 
@@ -1624,7 +1624,7 @@ mod tests {
             ]))],
         )?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = result
             .as_any()

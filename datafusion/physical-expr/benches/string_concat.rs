@@ -70,8 +70,11 @@ fn bench_concat_utf8view(c: &mut Criterion) {
             |b, _| {
                 b.iter(|| {
                     black_box(
-                        expr.evaluate(black_box(&batch), EvaluateCtx::empty())
-                            .unwrap(),
+                        expr.evaluate(
+                            black_box(&batch),
+                            &EvaluateCtx::for_run(Arc::default()),
+                        )
+                        .unwrap(),
                     );
                 })
             },

@@ -1508,7 +1508,7 @@ impl OneSideHashJoiner {
             visited_rows: HashSet::new(),
             offset: 0,
             deleted_offset: 0,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 

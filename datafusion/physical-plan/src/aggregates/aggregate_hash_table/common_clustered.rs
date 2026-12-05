@@ -223,7 +223,7 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
                 group_indices: vec![],
                 accumulators,
             },
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
             _mode: PhantomData,
         })
     }

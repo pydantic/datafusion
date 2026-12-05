@@ -240,7 +240,7 @@ mod tests {
                 Arc::clone(schema.inner()),
                 vec![Arc::new(list.clone())],
             )?,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?
         .into_array(list.len())
     }
@@ -277,7 +277,7 @@ mod tests {
                 Arc::clone(schema.inner()),
                 vec![Arc::new(list.clone())],
             )?,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?
         .into_array(list.len())
     }
@@ -529,7 +529,7 @@ mod tests {
         )?
         .evaluate(
             &RecordBatch::try_new(Arc::clone(schema.inner()), vec![Arc::new(list)])?,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )?
         .into_array(2)
     }

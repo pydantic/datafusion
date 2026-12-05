@@ -156,7 +156,12 @@ fn bench_evaluate(c: &mut Criterion) {
     let mut group = c.benchmark_group("simplify_function_over_case");
     group.throughput(Throughput::Elements(rows as u64));
     group.bench_function("evaluate_8192_rows", |b| {
-        b.iter(|| black_box(expr.evaluate(&batch, EvaluateCtx::empty()).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
     group.finish();
 }

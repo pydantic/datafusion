@@ -129,7 +129,7 @@ fn evaluate_demo() -> Result<()> {
     let physical_expr = SessionContext::new().create_physical_expr(expr, &df_schema)?;
 
     // Now, you can evaluate the expression against the RecordBatch
-    let result = physical_expr.evaluate(&batch, EvaluateCtx::empty())?;
+    let result = physical_expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
 
     // The result contain an array that is true only for where `a < 5 OR a = 8`
     let expected_result = Arc::new(BooleanArray::from(vec![
@@ -537,7 +537,7 @@ fn type_coercion_demo() -> Result<()> {
         &PhysicalPlanningContext::default(),
     )?;
     let e = physical_expr
-        .evaluate(&batch, EvaluateCtx::empty())
+        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
         .unwrap_err();
     assert!(
         e.find_root()
@@ -548,7 +548,11 @@ fn type_coercion_demo() -> Result<()> {
     // 1. Type coercion with `SessionContext::create_physical_expr` which implicitly applies type coercion before constructing the physical expr.
     let physical_expr =
         SessionContext::new().create_physical_expr(expr.clone(), &df_schema)?;
-    assert!(physical_expr.evaluate(&batch, EvaluateCtx::empty()).is_ok());
+    assert!(
+        physical_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .is_ok()
+    );
 
     // 2. Type coercion with `ExprSimplifier::coerce`.
     let context = SimplifyContext::builder()
@@ -563,7 +567,11 @@ fn type_coercion_demo() -> Result<()> {
         &props,
         &PhysicalPlanningContext::default(),
     )?;
-    assert!(physical_expr.evaluate(&batch, EvaluateCtx::empty()).is_ok());
+    assert!(
+        physical_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .is_ok()
+    );
 
     // 3. Type coercion with `TypeCoercionRewriter`.
     let coerced_expr = expr
@@ -576,7 +584,11 @@ fn type_coercion_demo() -> Result<()> {
         &props,
         &PhysicalPlanningContext::default(),
     )?;
-    assert!(physical_expr.evaluate(&batch, EvaluateCtx::empty()).is_ok());
+    assert!(
+        physical_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .is_ok()
+    );
 
     // 4. Apply explicit type coercion by manually rewriting the expression
     let coerced_expr = expr
@@ -605,7 +617,11 @@ fn type_coercion_demo() -> Result<()> {
         &props,
         &PhysicalPlanningContext::default(),
     )?;
-    assert!(physical_expr.evaluate(&batch, EvaluateCtx::empty()).is_ok());
+    assert!(
+        physical_expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .is_ok()
+    );
 
     Ok(())
 }

@@ -1052,7 +1052,7 @@ pub fn snapshot_generation(expr: &Arc<dyn PhysicalExpr>, ctx: &EvaluateCtx) -> u
 )]
 pub fn is_dynamic_physical_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     // If the generation is non-zero, then this `PhysicalExpr` is dynamic.
-    snapshot_generation(expr, EvaluateCtx::empty()) != 0
+    snapshot_generation(expr, EvaluateCtx::planning()) != 0
 }
 
 /// Returns true if the expression is volatile, i.e. whether it can return different
@@ -1160,7 +1160,7 @@ mod test {
 
         // First check that the `evaluate_selection` is the expected one
         let selection_result = expr
-            .evaluate_selection(batch, selection, EvaluateCtx::empty())
+            .evaluate_selection(batch, selection, &EvaluateCtx::for_run(Arc::default()))
             .unwrap();
         assert_eq!(
             expected.to_array(1).unwrap().len(),
@@ -1178,7 +1178,9 @@ mod test {
         if (0..batch.num_rows())
             .all(|row_idx| row_idx < selection.len() && selection.value(row_idx))
         {
-            let empty_result = expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
+            let empty_result = expr
+                .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
+                .unwrap();
 
             assert_arrays_eq!(
                 empty_result,
@@ -1192,8 +1194,11 @@ mod test {
         let expr = TestExpr {};
 
         // First check that the `evaluate_selection` is the expected one
-        let selection_result =
-            expr.evaluate_selection(batch, selection, EvaluateCtx::empty());
+        let selection_result = expr.evaluate_selection(
+            batch,
+            selection,
+            &EvaluateCtx::for_run(Arc::default()),
+        );
         assert!(selection_result.is_err(), "evaluate_selection should fail");
     }
 

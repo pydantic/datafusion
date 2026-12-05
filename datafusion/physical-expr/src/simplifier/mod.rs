@@ -38,7 +38,7 @@ impl<'a> PhysicalExprSimplifier<'a> {
     pub fn new(schema: &'a Schema) -> Self {
         Self {
             schema,
-            ctx: EvaluateCtx::empty(),
+            ctx: EvaluateCtx::planning(),
         }
     }
 

@@ -355,7 +355,7 @@ impl ParquetSource {
             reverse_row_groups: false,
             reverse_rows: false,
             memory_pool: None,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
             sort_order_for_reorder: None,
         }
     }
@@ -825,8 +825,7 @@ impl FileSource for ParquetSource {
                 // post-run rendering.
                 // Display has no run. A fresh run state shows every dynamic
                 // filter as `true`, its value before the producer publishes.
-                let display_ctx =
-                    EvaluateCtx::new().with_run_state(Arc::new(RunState::new()));
+                let display_ctx = EvaluateCtx::for_run(Arc::new(RunState::new()));
                 if let Some(predicate) = self.filter()
                     && DynamicFilterTracking::classify(&predicate, &display_ctx)
                         .is_ok_and(|tracking| tracking.contains_dynamic_filter())

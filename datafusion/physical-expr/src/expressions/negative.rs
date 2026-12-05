@@ -285,7 +285,7 @@ mod tests {
             let expected = &<$ARRAY_TY>::from(arr_expected);
             let batch =
                 RecordBatch::try_new(Arc::new(schema.clone()), vec![Arc::new(input)])?;
-            let result = expr.evaluate(&batch, EvaluateCtx::empty())?.into_array(batch.num_rows()).expect("Failed to convert to array");
+            let result = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?.into_array(batch.num_rows()).expect("Failed to convert to array");
             let result =
                 as_primitive_array(&result).expect(format!("failed to downcast to {:?}Array", $DATA_TY).as_str());
             assert_eq!(result, expected);

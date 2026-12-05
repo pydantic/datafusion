@@ -507,12 +507,12 @@ mod tests {
 
         let value1 = vec![
             col("a", schema)?
-                .evaluate(batch1, EvaluateCtx::empty())
+                .evaluate(batch1, &EvaluateCtx::for_run(Arc::default()))
                 .and_then(|v| v.into_array(batch1.num_rows()))?,
         ];
         let value2 = vec![
             col("a", schema)?
-                .evaluate(batch2, EvaluateCtx::empty())
+                .evaluate(batch2, &EvaluateCtx::for_run(Arc::default()))
                 .and_then(|v| v.into_array(batch2.num_rows()))?,
         ];
 

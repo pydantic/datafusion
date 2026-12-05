@@ -195,7 +195,7 @@ impl<AggrMode> AggregateHashTable<AggrMode> {
                 batch_group_indices: Default::default(),
                 accumulators,
             }),
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
             _mode: PhantomData,
         })
     }
@@ -1260,7 +1260,10 @@ mod tests {
 
         let values = group_by_metrics.time_aggregate_arguments(|| {
             argument_metrics.time(0, || {
-                accumulator.evaluate_row_aligned_args(&batch, EvaluateCtx::empty())
+                accumulator.evaluate_row_aligned_args(
+                    &batch,
+                    &EvaluateCtx::for_run(Arc::default()),
+                )
             })
         })?;
         let state =

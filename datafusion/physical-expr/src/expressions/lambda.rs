@@ -373,7 +373,11 @@ mod tests {
     fn test_lambda_evaluate() {
         let lambda = lambda(["a"], Arc::new(NoOp::new())).unwrap();
         let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
-        assert!(lambda.evaluate(&batch, EvaluateCtx::empty()).is_err());
+        assert!(
+            lambda
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                .is_err()
+        );
     }
 
     #[test]

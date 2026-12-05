@@ -318,7 +318,7 @@ fn test_create_physical_expr_nvl2() {
     let expect_err = |expr| {
         let physical_expr = ctx.create_physical_expr(expr, &df_schema).unwrap();
         let err = physical_expr
-            .evaluate(batch, EvaluateCtx::empty())
+            .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
             .unwrap_err();
         assert!(
             err.to_string()
@@ -381,7 +381,7 @@ fn test_create_physical_expr_timestamp_subtraction_uses_session_timezone() {
         .create_physical_expr(col("timestamp_tz") - col("timestamp"), &df_schema)
         .unwrap();
     let result = physical_expr
-        .evaluate(&batch, EvaluateCtx::empty())
+        .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
         .unwrap()
         .into_array(batch.num_rows())
         .unwrap();
@@ -426,7 +426,9 @@ fn evaluate_expr_test(expr: Expr, expected_lines: Vec<&str>) {
         .create_physical_expr(expr, &df_schema)
         .unwrap();
 
-    let result = physical_expr.evaluate(batch, EvaluateCtx::empty()).unwrap();
+    let result = physical_expr
+        .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
+        .unwrap();
     let array = result.into_array(1).unwrap();
     let result = pretty_format_columns("expr", &[array]).unwrap().to_string();
     let actual_lines = result.lines().collect::<Vec<_>>();

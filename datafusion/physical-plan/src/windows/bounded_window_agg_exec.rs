@@ -948,7 +948,7 @@ impl LinearSearch {
             row_map_batch: HashTable::with_capacity(256),
             row_map_out: HashTable::with_capacity(256),
             input_schema,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 

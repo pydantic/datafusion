@@ -379,8 +379,10 @@ mod tests {
     fn literal_array_is_reused_across_batches() -> Result<()> {
         let mut argument = AggregateArgument::try_new(lit(1i32), batch(0).schema_ref())?;
 
-        let first = argument.evaluate(&batch(4), EvaluateCtx::empty())?;
-        let smaller = argument.evaluate(&batch(3), EvaluateCtx::empty())?;
+        let first =
+            argument.evaluate(&batch(4), &EvaluateCtx::for_run(Arc::default()))?;
+        let smaller =
+            argument.evaluate(&batch(3), &EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(
             smaller.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![1; 3])
@@ -388,17 +390,19 @@ mod tests {
         assert_eq!(values_ptr(&smaller), values_ptr(&first));
 
         // A larger batch builds a longer array, which serves later batches
-        let larger = argument.evaluate(&batch(6), EvaluateCtx::empty())?;
+        let larger =
+            argument.evaluate(&batch(6), &EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(
             larger.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![1; 6])
         );
-        let after_larger = argument.evaluate(&batch(5), EvaluateCtx::empty())?;
+        let after_larger =
+            argument.evaluate(&batch(5), &EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(values_ptr(&after_larger), values_ptr(&larger));
 
         assert!(
             argument
-                .evaluate(&batch(0), EvaluateCtx::empty())?
+                .evaluate(&batch(0), &EvaluateCtx::for_run(Arc::default()))?
                 .is_empty()
         );
         Ok(())
@@ -409,8 +413,10 @@ mod tests {
         let mut argument =
             AggregateArgument::try_new(lit("x".repeat(1024)), batch(0).schema_ref())?;
 
-        let first = argument.evaluate(&batch(2048), EvaluateCtx::empty())?;
-        let second = argument.evaluate(&batch(2048), EvaluateCtx::empty())?;
+        let first =
+            argument.evaluate(&batch(2048), &EvaluateCtx::for_run(Arc::default()))?;
+        let second =
+            argument.evaluate(&batch(2048), &EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(first.as_ref(), second.as_ref());
         assert_ne!(
             first.as_string::<i32>().values().as_ptr(),
@@ -424,12 +430,14 @@ mod tests {
         let schema = batch(0).schema();
         let mut argument = AggregateArgument::try_new(col("a", &schema)?, &schema)?;
 
-        let first = argument.evaluate(&batch(3), EvaluateCtx::empty())?;
+        let first =
+            argument.evaluate(&batch(3), &EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(
             first.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![0, 1, 2])
         );
-        let second = argument.evaluate(&batch(2), EvaluateCtx::empty())?;
+        let second =
+            argument.evaluate(&batch(2), &EvaluateCtx::for_run(Arc::default()))?;
         assert_eq!(
             second.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![0, 1])
@@ -473,8 +481,12 @@ mod tests {
         assert_eq!(selected.column(1).len(), 2);
         assert_eq!(selected.schema().field(1).name(), "b");
         assert_eq!(
-            argument.evaluate(&selected, EvaluateCtx::empty())?.as_ref(),
-            argument.evaluate(&expected, EvaluateCtx::empty())?.as_ref()
+            argument
+                .evaluate(&selected, &EvaluateCtx::for_run(Arc::default()))?
+                .as_ref(),
+            argument
+                .evaluate(&expected, &EvaluateCtx::for_run(Arc::default()))?
+                .as_ref()
         );
 
         // The schema of the selected rows is reused for later batches.

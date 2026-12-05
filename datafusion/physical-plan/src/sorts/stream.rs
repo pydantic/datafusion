@@ -201,7 +201,7 @@ impl RowCursorStream {
                 reserved_sizes: vec![0; stream_count],
                 reservation: rows_reservation,
             },
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
     }
 
@@ -299,7 +299,7 @@ impl<T: CursorArray> FieldCursorStream<T> {
             streams: FusedStreams(streams),
             reservation,
             phantom: Default::default(),
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 
@@ -386,7 +386,7 @@ impl IncrementalSortIterator {
             cursor: 0,
             indices: None,
             row_sizes: None,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 

@@ -27,6 +27,7 @@ use datafusion_physical_expr::{
     ScalarFunctionExpr,
     expressions::{CastExpr, Column},
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use itertools::Itertools;
 
@@ -945,8 +946,11 @@ impl BatchAdapter {
     ///
     /// The input batch *must* conform to the source schema used when
     /// creating this adapter.
+    ///
+    /// The adapted expressions are casts and column rewrites, which need no
+    /// run state, so this evaluates them in planning mode.
     pub fn adapt_batch(&self, batch: &RecordBatch) -> Result<RecordBatch> {
-        self.projector.project_batch(batch)
+        self.projector.project_batch(batch, EvaluateCtx::planning())
     }
 }
 
@@ -1414,7 +1418,7 @@ mod tests {
         let arrays = expr
             .iter()
             .map(|expr| {
-                expr.evaluate(batch, EvaluateCtx::empty())
+                expr.evaluate(batch, &EvaluateCtx::for_run(Arc::default()))
                     .and_then(|v| v.into_array(batch.num_rows()))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1932,7 +1936,7 @@ mod tests {
                 .create(Arc::clone(&logical_schema), physical_schema)?;
             let rewritten = adapter.rewrite(get_field_expr(&logical_schema, "s", "x"))?;
             let actual = rewritten
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(1)?;
             assert_eq!(actual.to_data(), expected.to_data(), "{label}");
         }
@@ -2036,7 +2040,7 @@ mod tests {
                 Arc::new(datafusion_common::config::ConfigOptions::default()),
             )?) as Arc<dyn PhysicalExpr>;
             let original_error = expr
-                .evaluate(&batch, EvaluateCtx::empty())
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
                 .unwrap_err()
                 .to_string();
             assert_contains!(original_error, "While casting struct field 'y'");
@@ -2045,7 +2049,7 @@ mod tests {
                 .create(logical_schema, physical_schema)?;
             let rewritten = adapter.rewrite(expr)?;
             let error = rewritten
-                .evaluate(&batch, EvaluateCtx::empty())
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
                 .unwrap_err()
                 .to_string();
             assert_contains!(error, "While casting struct field 'y'");
@@ -2187,13 +2191,13 @@ mod tests {
                 Arc::new(Literal::new(ScalarValue::from("x"))),
             ])?;
             let expected = original
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             assert_eq!(expected.null_count(), batch.num_rows());
 
             let rewritten = adapter.rewrite(expr)?;
             let result = rewritten
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(batch.num_rows())?;
             assert_eq!(result.to_data(), expected.to_data());
         }
@@ -2315,7 +2319,7 @@ mod tests {
             let rewritten = adapter.rewrite(expr)?;
             assert_eq!(rewritten.return_field(&physical_schema)?, expected_field);
             let values = rewritten
-                .evaluate(&batch, EvaluateCtx::empty())?
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
                 .into_array(1)?;
             assert_eq!(
                 ScalarValue::try_from_array(&values, 0)?,

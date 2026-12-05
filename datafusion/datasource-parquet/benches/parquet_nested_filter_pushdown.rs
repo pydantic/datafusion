@@ -109,7 +109,7 @@ fn scan_with_predicate(
             &metadata,
             false,
             &file_metrics,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )? {
             builder.with_row_filter(row_filter)
         } else {
@@ -144,7 +144,7 @@ fn count_matches(
     batch: &RecordBatch,
 ) -> datafusion_common::Result<usize> {
     let values = expr
-        .evaluate(batch, EvaluateCtx::empty())?
+        .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
         .into_array(batch.num_rows())?;
     let bools = values
         .as_any()

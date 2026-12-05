@@ -1638,6 +1638,11 @@ mod tests {
 
         let fetch = None;
         let merge_stream = StreamingMergeBuilder::new()
+            .with_evaluate_ctx(
+                datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx::for_run(
+                    Arc::default(),
+                ),
+            )
             .with_streams(streams)
             .with_schema(batches.schema())
             .with_expressions(&sort)
@@ -2073,6 +2078,11 @@ mod tests {
             MemoryConsumer::new("test").register(&task_ctx.runtime_env().memory_pool);
 
         let mut merge_stream = StreamingMergeBuilder::new()
+            .with_evaluate_ctx(
+                datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx::for_run(
+                    Arc::default(),
+                ),
+            )
             .with_streams(vec![stream0.build(), stream1.build()])
             .with_schema(Arc::clone(&schema))
             .with_expressions(&sort)

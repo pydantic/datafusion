@@ -131,7 +131,7 @@ impl HashJoinExec {
     /// #     dimension_snapshot: SendableRecordBatchStream,
     /// #     durable_pool: Arc<dyn MemoryPool>, config: Arc<ConfigOptions>) -> Result<()> {
     /// let prepared = first_join
-    ///     .prepare_build(dimension_snapshot, durable_pool, config, &EvaluateCtx::new())
+    ///     .prepare_build(dimension_snapshot, durable_pool, config, &EvaluateCtx::for_run(Arc::default()))
     ///     .await?;
     /// let first = first_join.builder()
     ///     .with_prepared_build(Arc::clone(&prepared))

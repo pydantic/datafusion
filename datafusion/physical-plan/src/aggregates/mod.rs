@@ -801,7 +801,7 @@ impl AggrDynFilter {
                 .collect(),
         };
         match (ctx.run_state(), self.filter.expression_id()) {
-            (Some(run_state), Some(id)) => run_state.get_or_insert_with(id, init),
+            (Ok(run_state), Some(id)) => run_state.get_or_insert_with(id, init),
             _ => Arc::new(init()),
         }
     }
@@ -3322,7 +3322,13 @@ pub fn evaluate_many(
     batch: &RecordBatch,
 ) -> Result<Vec<Vec<ArrayRef>>> {
     expr.iter()
-        .map(|expr| evaluate_expressions_to_arrays(expr, batch, EvaluateCtx::empty()))
+        .map(|expr| {
+            evaluate_expressions_to_arrays(
+                expr,
+                batch,
+                &EvaluateCtx::for_run(Arc::default()),
+            )
+        })
         .collect()
 }
 

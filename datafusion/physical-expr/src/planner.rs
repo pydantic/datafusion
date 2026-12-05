@@ -89,7 +89,7 @@ use datafusion_expr::{
 ///   ("a", Arc::new(Int32Array::from(vec![1, 2, 3])) as _)
 /// ]).unwrap();
 /// // The result is a ColumnarValue (either an Array or a Scalar)
-/// let result = physical_expr.evaluate(&input_batch, datafusion_physical_expr::EvaluateCtx::empty()).unwrap();
+/// let result = physical_expr.evaluate(&input_batch, datafusion_physical_expr::EvaluateCtx::planning()).unwrap();
 /// // In this case, a BooleanArray with the result of the comparison
 /// let ColumnarValue::Array(arr) = result else {
 ///  panic!("Expected an array")
@@ -787,7 +787,7 @@ mod tests {
                 "A", "B", "C", "D",
             ]))],
         )?;
-        let result = p.evaluate(&batch, EvaluateCtx::empty())?;
+        let result = p.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let result = result.into_array(4).expect("Failed to convert to array");
 
         assert_eq!(

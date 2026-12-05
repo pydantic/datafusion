@@ -58,6 +58,7 @@ impl FileOpener for TestOpener {
         let run_batches = self.run_data_key.and_then(|key| {
             self.eval_ctx
                 .run_state()
+                .ok()
                 .and_then(|run_state| run_state.get::<RunBatches>(key))
         });
         let mut batches = match run_batches {
@@ -94,7 +95,7 @@ impl FileOpener for TestOpener {
             let projector = projection.make_projector(&schema)?;
             batches = batches
                 .into_iter()
-                .map(|batch| projector.project_batch(&batch).unwrap())
+                .map(|batch| projector.project_batch(&batch, &self.eval_ctx).unwrap())
                 .collect();
         }
 
@@ -129,7 +130,7 @@ impl TestSource {
             batch_size: None,
             projection: None,
             table_schema,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
             run_data_key: None,
         }
     }

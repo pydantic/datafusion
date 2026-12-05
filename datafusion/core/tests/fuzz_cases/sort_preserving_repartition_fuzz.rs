@@ -235,6 +235,7 @@ mod sp_repartition_fuzz_tests {
 
             // Internally SortPreservingMergeExec uses this function for merging.
             let res = StreamingMergeBuilder::new()
+                .with_evaluate_ctx(EvaluateCtx::for_run(Arc::default()))
                 .with_streams(streams)
                 .with_schema(schema)
                 .with_expressions(&exprs)
@@ -251,7 +252,10 @@ mod sp_repartition_fuzz_tests {
                 let sort_columns = ordering
                     .iter()
                     .map(|sort_expr| {
-                        sort_expr.evaluate_to_sort_column(&res, EvaluateCtx::empty())
+                        sort_expr.evaluate_to_sort_column(
+                            &res,
+                            &EvaluateCtx::for_run(Arc::default()),
+                        )
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let orig_columns = sort_columns

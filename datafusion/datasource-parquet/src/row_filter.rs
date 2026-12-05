@@ -131,7 +131,7 @@ impl DatafusionArrowPredicate {
             rows_pruned,
             rows_matched,
             time,
-            eval_ctx: EvaluateCtx::new(),
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
     }
 }
@@ -934,7 +934,7 @@ mod test {
             &metadata,
             false,
             &file_metrics,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )
         .expect("building row filter")
         .expect("row filter should exist");
@@ -1654,7 +1654,7 @@ mod test {
             &metadata,
             false,
             &file_metrics,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )
         .expect("building row filter")
         .expect("row filter should exist");
@@ -1682,7 +1682,8 @@ mod test {
         table_schema: &Arc<Schema>,
     ) -> bool {
         let batch = RecordBatch::new_empty(Arc::clone(table_schema));
-        expr.evaluate(&batch, EvaluateCtx::empty()).is_ok()
+        expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+            .is_ok()
     }
 
     /// Multiple sibling fields under one struct root: `s['value'] AND s['label']`.
@@ -2116,7 +2117,7 @@ mod test {
             &metadata,
             false,
             &file_metrics,
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )
         .expect("building row filter")
         .expect("row filter should exist");

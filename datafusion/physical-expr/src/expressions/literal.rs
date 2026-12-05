@@ -230,7 +230,7 @@ mod tests {
         assert_eq!("42", format!("{literal_expr}"));
 
         let literal_array = literal_expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())
             .expect("Failed to convert to array");
         let literal_array = as_int32_array(&literal_array)?;

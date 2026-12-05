@@ -279,7 +279,7 @@ mod tests {
         let expr = SqlSimilarToPattern::new(col("a", &schema)?);
         let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(input)])?;
         let result = expr
-            .evaluate(&batch, EvaluateCtx::empty())?
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
             .into_array(batch.num_rows())?;
         let result = as_string_array(&result)?;
         assert_eq!(result.value(0), r"^(?:a(?s:.*))$");

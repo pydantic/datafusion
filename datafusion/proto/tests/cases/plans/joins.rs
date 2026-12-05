@@ -1189,7 +1189,7 @@ async fn prepared_hash_join_cannot_be_serialized_without_its_build() -> Result<(
             Box::pin(MemoryStream::try_new(vec![batch], schema, None)?),
             Arc::new(GreedyMemoryPool::new(1 << 20)),
             Arc::new(ConfigOptions::default()),
-            EvaluateCtx::empty(),
+            &EvaluateCtx::for_run(Arc::default()),
         )
         .await?;
     let attached = join.builder().with_prepared_build(prepared).build()?;
