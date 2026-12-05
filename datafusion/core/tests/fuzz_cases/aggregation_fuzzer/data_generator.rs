@@ -11,6 +11,7 @@ use datafusion_physical_plan::sorts::sort::sort_batch;
 use test_utils::stagger_batch;
 
 use crate::fuzz_cases::record_batch_generator::{ColumnDescr, RecordBatchGenerator};
+use datafusion::physical_expr::EvaluateCtx;
 
 /// Config for Dataset generator
 ///
@@ -137,7 +138,7 @@ impl DatasetGenerator {
                 .map(|key| col(key, schema).map(PhysicalSortExpr::new_default))
                 .collect::<Result<Vec<_>>>()?;
             let batch = if let Some(ordering) = LexOrdering::new(sort_exprs) {
-                sort_batch(&base_batch, &ordering, None)?
+                sort_batch(&base_batch, &ordering, None, EvaluateCtx::empty())?
             } else {
                 base_batch.clone()
             };

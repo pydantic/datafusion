@@ -46,7 +46,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet};
-use crate::sorts::sort::sort_batch_with_ctx;
+use crate::sorts::sort::sort_batch;
 use crate::statistics::{ChildStats, StatisticsArgs};
 use crate::stream::EmptyRecordBatchStream;
 use crate::{
@@ -822,7 +822,7 @@ impl PartialSortStream {
         };
 
         if let Some(suffix_ordering) = &self.suffix_ordering {
-            sort_batch_with_ctx(&batch, suffix_ordering, self.fetch, &self.eval_ctx)
+            sort_batch(&batch, suffix_ordering, self.fetch, &self.eval_ctx)
         } else {
             let row_count = self
                 .fetch

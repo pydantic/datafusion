@@ -1159,6 +1159,7 @@ async fn roundtrip_planned_piecewise_merge_join() -> Result<()> {
 async fn prepared_hash_join_cannot_be_serialized_without_its_build() -> Result<()> {
     use datafusion::arrow::array::Int64Array;
     use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::physical_expr::EvaluateCtx;
     use datafusion::physical_plan::memory::MemoryStream;
     use datafusion_common::config::ConfigOptions;
     use datafusion_execution::memory_pool::GreedyMemoryPool;
@@ -1188,6 +1189,7 @@ async fn prepared_hash_join_cannot_be_serialized_without_its_build() -> Result<(
             Box::pin(MemoryStream::try_new(vec![batch], schema, None)?),
             Arc::new(GreedyMemoryPool::new(1 << 20)),
             Arc::new(ConfigOptions::default()),
+            EvaluateCtx::empty(),
         )
         .await?;
     let attached = join.builder().with_prepared_build(prepared).build()?;

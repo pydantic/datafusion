@@ -4,6 +4,7 @@
 
 use arrow::datatypes::SchemaRef;
 use arrow::{array::RecordBatch, compute::concat_batches};
+use datafusion::physical_expr::EvaluateCtx;
 use datafusion::{datasource::object_store::ObjectStoreUrl, physical_plan::PhysicalExpr};
 use datafusion_common::tree_node::TreeNodeRecursion;
 use datafusion_common::{Result, config::ConfigOptions, internal_err};
@@ -65,7 +66,7 @@ impl FileOpener for TestOpener {
         let mut new_batches = Vec::new();
         for batch in batches {
             let batch = if let Some(predicate) = &self.predicate {
-                batch_filter(&batch, predicate)?
+                batch_filter(&batch, predicate, EvaluateCtx::empty())?
             } else {
                 batch
             };

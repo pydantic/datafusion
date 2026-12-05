@@ -1404,14 +1404,6 @@ pub fn sort_batch(
     batch: &RecordBatch,
     expressions: &LexOrdering,
     fetch: Option<usize>,
-) -> Result<RecordBatch> {
-    sort_batch_with_ctx(batch, expressions, fetch, EvaluateCtx::empty())
-}
-
-pub(crate) fn sort_batch_with_ctx(
-    batch: &RecordBatch,
-    expressions: &LexOrdering,
-    fetch: Option<usize>,
     ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
     let sort_columns = expressions
@@ -1437,8 +1429,11 @@ pub fn sort_batch_chunked(
     batch: &RecordBatch,
     expressions: &LexOrdering,
     batch_size: usize,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<RecordBatch>> {
-    IncrementalSortIterator::new(batch.clone(), expressions.clone(), batch_size).collect()
+    IncrementalSortIterator::new(batch.clone(), expressions.clone(), batch_size)
+        .with_evaluate_ctx(ctx.clone())
+        .collect()
 }
 
 /// Sort execution plan.
@@ -3910,7 +3905,8 @@ mod tests {
         }]
         .into();
 
-        let result = sort_batch(&batch, &expressions, None).unwrap();
+        let result =
+            sort_batch(&batch, &expressions, None, EvaluateCtx::empty()).unwrap();
         assert_eq!(result.num_rows(), 1);
     }
 
@@ -4312,7 +4308,8 @@ mod tests {
         // assert output
         {
             let input_batches_concat = concat_batches(&schema, &batches)?;
-            let sorted_input_batch = sort_batch(&input_batches_concat, &ordering, None)?;
+            let sorted_input_batch =
+                sort_batch(&input_batches_concat, &ordering, None, EvaluateCtx::empty())?;
 
             let sorted_batches_concat = concat_batches(&schema, &sorted_batches)?;
 
@@ -4340,7 +4337,8 @@ mod tests {
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
         // Sort with batch_size = 250
-        let result_batches = sort_batch_chunked(&batch, &expressions, 250)?;
+        let result_batches =
+            sort_batch_chunked(&batch, &expressions, 250, EvaluateCtx::empty())?;
 
         // Verify 4 batches are returned
         assert_eq!(result_batches.len(), 4);
@@ -4393,7 +4391,8 @@ mod tests {
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
         // Sort with batch_size = 100
-        let result_batches = sort_batch_chunked(&batch, &expressions, 100)?;
+        let result_batches =
+            sort_batch_chunked(&batch, &expressions, 100, EvaluateCtx::empty())?;
 
         // Should return exactly 1 batch
         assert_eq!(result_batches.len(), 1);
@@ -4425,7 +4424,8 @@ mod tests {
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
         // Sort with batch_size = 100
-        let result_batches = sort_batch_chunked(&batch, &expressions, 100)?;
+        let result_batches =
+            sort_batch_chunked(&batch, &expressions, 100, EvaluateCtx::empty())?;
 
         // Should return exactly 10 batches of 100 rows each
         assert_eq!(result_batches.len(), 10);
@@ -4452,7 +4452,8 @@ mod tests {
         let expressions: LexOrdering =
             [PhysicalSortExpr::new_default(Arc::new(Column::new("a", 0)))].into();
 
-        let result_batches = sort_batch_chunked(&batch, &expressions, 100)?;
+        let result_batches =
+            sort_batch_chunked(&batch, &expressions, 100, EvaluateCtx::empty())?;
 
         // Empty input produces no output batches (0 chunks)
         assert_eq!(result_batches.len(), 0);

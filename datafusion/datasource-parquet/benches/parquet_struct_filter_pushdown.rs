@@ -198,9 +198,14 @@ fn scan(
 
     let mut filter_applied = false;
     let builder = if pushdown {
-        if let Some(row_filter) =
-            build_row_filter(predicate, file_schema, &metadata, false, &file_metrics)?
-        {
+        if let Some(row_filter) = build_row_filter(
+            predicate,
+            file_schema,
+            &metadata,
+            false,
+            &file_metrics,
+            EvaluateCtx::empty(),
+        )? {
             filter_applied = true;
             builder.with_row_filter(row_filter)
         } else {

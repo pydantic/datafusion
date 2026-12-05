@@ -98,6 +98,7 @@ impl AsyncFuncExpr {
         &self,
         batch: &RecordBatch,
         config_options: Arc<ConfigOptions>,
+        ctx: &EvaluateCtx,
     ) -> Result<ColumnarValue> {
         let Some(scalar_function_expr) = self.func.downcast_ref::<ScalarFunctionExpr>()
         else {
@@ -139,7 +140,7 @@ impl AsyncFuncExpr {
                 let args = scalar_function_expr
                     .args()
                     .iter()
-                    .map(|e| e.evaluate(&current_batch, EvaluateCtx::empty()))
+                    .map(|e| e.evaluate(&current_batch, ctx))
                     .collect::<Result<Vec<_>>>()?;
                 result_batches.push(
                     async_udf
@@ -158,7 +159,7 @@ impl AsyncFuncExpr {
             let args = scalar_function_expr
                 .args()
                 .iter()
-                .map(|e| e.evaluate(batch, EvaluateCtx::empty()))
+                .map(|e| e.evaluate(batch, ctx))
                 .collect::<Result<Vec<_>>>()?;
 
             result_batches.push(

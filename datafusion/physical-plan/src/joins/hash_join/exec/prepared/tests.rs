@@ -78,6 +78,7 @@ async fn prepare(
         input(batches, join.left().schema()),
         pool,
         Arc::new(ConfigOptions::default()),
+        EvaluateCtx::empty(),
     )
     .await
 }
@@ -167,6 +168,7 @@ async fn prepared_build_uses_consumer_executor_setting() -> Result<()> {
                 input(vec![build.clone()], build.schema()),
                 Arc::new(GreedyMemoryPool::new(1 << 20)),
                 Arc::new(config),
+                EvaluateCtx::empty(),
             )
             .await?;
         for consume_regular in [false, true] {
@@ -457,6 +459,7 @@ async fn prepared_build_errors_and_cancellation_release_reservations() -> Result
             Box::pin(RecordBatchStreamAdapter::new(build.schema(), failing)),
             Arc::clone(&pool),
             Arc::new(ConfigOptions::default()),
+            EvaluateCtx::empty(),
         )
         .await;
     assert!(result.is_err());
@@ -466,6 +469,7 @@ async fn prepared_build_errors_and_cancellation_release_reservations() -> Result
         Box::pin(RecordBatchStreamAdapter::new(build.schema(), pending)),
         Arc::clone(&pool),
         Arc::new(ConfigOptions::default()),
+        EvaluateCtx::empty(),
     ));
     assert!(futures::poll!(&mut preparation).is_pending());
     assert!(pool.reserved() > 0);
@@ -663,6 +667,7 @@ async fn prepared_build_rejects_view_payload_before_consumption() -> Result<()> 
             Box::pin(RecordBatchStreamAdapter::new(build.schema(), never_polled)),
             Arc::clone(&pool),
             Arc::new(ConfigOptions::default()),
+            EvaluateCtx::empty(),
         )
         .await
         .is_err()
@@ -845,6 +850,7 @@ async fn prepared_inlist_shares_accounted_build_buffers() -> Result<()> {
                     input(batches, build.schema()),
                     Arc::clone(&pool),
                     Arc::new(config),
+                    EvaluateCtx::empty(),
                 )
                 .await?;
             let PushdownStrategy::Map(_, bitmap) = &map.build.membership else {
@@ -938,6 +944,7 @@ async fn prepared_byte_keys_use_hash_membership() -> Result<()> {
                 input(vec![build.clone()], build.schema()),
                 Arc::clone(&pool),
                 Arc::new(options),
+                EvaluateCtx::empty(),
             )
             .await?;
         assert!(prepared.build.bounds.is_none());

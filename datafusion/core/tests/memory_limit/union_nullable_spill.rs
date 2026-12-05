@@ -8,6 +8,7 @@ use arrow::array::{Array, Int64Array, RecordBatch};
 use arrow::compute::SortOptions;
 use arrow::datatypes::{DataType, Field, Schema};
 use datafusion::datasource::memory::MemorySourceConfig;
+use datafusion::physical_expr::EvaluateCtx;
 use datafusion_execution::config::SessionConfig;
 use datafusion_execution::memory_pool::FairSpillPool;
 use datafusion_execution::runtime_env::RuntimeEnvBuilder;
@@ -136,7 +137,7 @@ async fn test_sort_union_repartition_spill_mixed_nullability() {
     while let Some(result) = stream.next().await {
         let batch = result.unwrap();
 
-        let batch = sort_batch(&batch, &sort_expr, None).unwrap();
+        let batch = sort_batch(&batch, &sort_expr, None, EvaluateCtx::empty()).unwrap();
 
         total_rows += batch.num_rows();
         total_nulls += batch.column(1).null_count();

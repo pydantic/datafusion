@@ -1971,17 +1971,19 @@ impl FilterExecMetrics {
 pub fn batch_filter(
     batch: &RecordBatch,
     predicate: &Arc<dyn PhysicalExpr>,
+    ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
-    filter_and_project(batch, predicate, None)
+    filter_and_project(batch, predicate, None, ctx)
 }
 
 fn filter_and_project(
     batch: &RecordBatch,
     predicate: &Arc<dyn PhysicalExpr>,
     projection: Option<&[usize]>,
+    ctx: &EvaluateCtx,
 ) -> Result<RecordBatch> {
     predicate
-        .evaluate(batch, EvaluateCtx::empty())
+        .evaluate(batch, ctx)
         .and_then(|v| v.into_array(batch.num_rows()))
         .and_then(|array| {
             Ok(match (as_boolean_array(&array), projection) {

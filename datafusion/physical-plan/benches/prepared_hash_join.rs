@@ -116,6 +116,7 @@ impl Workload {
             )?),
             Arc::clone(context.memory_pool()),
             Arc::clone(context.session_config().options()),
+            &context.evaluate_ctx(),
         )
         .await
     }
