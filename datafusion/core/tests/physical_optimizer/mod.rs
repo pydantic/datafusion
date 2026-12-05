@@ -7,6 +7,7 @@
 #[expect(clippy::needless_pass_by_value)]
 mod aggregate_statistics;
 mod combine_partial_final_agg;
+mod dynamic_filter_runs;
 mod eliminate_constant_join;
 #[expect(clippy::needless_pass_by_value)]
 mod enforce_distribution;

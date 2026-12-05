@@ -44,15 +44,30 @@ pub struct TestOpener {
     projection: Option<ProjectionExprs>,
     predicate: Option<Arc<dyn PhysicalExpr>>,
     eval_ctx: EvaluateCtx,
+    run_data_key: Option<u64>,
 }
+
+/// Batches that a [`TestScanBuilder::with_run_data_key`] scan reads in one
+/// run, stored in the run's `RunState`. The same plan then reads different
+/// data in each run.
+#[derive(Debug)]
+pub struct RunBatches(pub Vec<RecordBatch>);
 
 impl FileOpener for TestOpener {
     fn open(&self, _partitioned_file: PartitionedFile) -> Result<FileOpenFuture> {
-        let mut batches = self.batches.clone();
-        if self.batches.is_empty() {
+        let run_batches = self.run_data_key.and_then(|key| {
+            self.eval_ctx
+                .run_state()
+                .and_then(|run_state| run_state.get::<RunBatches>(key))
+        });
+        let mut batches = match run_batches {
+            Some(run_batches) => run_batches.0.clone(),
+            None => self.batches.clone(),
+        };
+        if batches.is_empty() {
             return Ok((async { Ok(TestStream::new(vec![]).boxed()) }).boxed());
         }
-        let schema = self.batches[0].schema();
+        let schema = batches[0].schema();
         if let Some(batch_size) = self.batch_size {
             let batch = concat_batches(&batches[0].schema(), &batches)?;
             let mut new_batches = Vec::new();
@@ -100,6 +115,7 @@ pub struct TestSource {
     projection: Option<ProjectionExprs>,
     table_schema: datafusion_datasource::TableSchema,
     eval_ctx: EvaluateCtx,
+    run_data_key: Option<u64>,
 }
 
 impl TestSource {
@@ -114,6 +130,7 @@ impl TestSource {
             projection: None,
             table_schema,
             eval_ctx: EvaluateCtx::new(),
+            run_data_key: None,
         }
     }
 }
@@ -131,6 +148,7 @@ impl FileSource for TestSource {
             projection: self.projection.clone(),
             predicate: self.predicate.clone(),
             eval_ctx: self.eval_ctx.clone(),
+            run_data_key: self.run_data_key,
         }))
     }
 
@@ -258,6 +276,7 @@ pub struct TestScanBuilder {
     support: bool,
     batches: Vec<RecordBatch>,
     schema: SchemaRef,
+    run_data_key: Option<u64>,
 }
 
 impl TestScanBuilder {
@@ -266,7 +285,15 @@ impl TestScanBuilder {
             support: false,
             batches: vec![],
             schema,
+            run_data_key: None,
         }
+    }
+
+    /// Reads the [`RunBatches`] stored under `key` in the run state of each
+    /// run, when present, instead of the fixed batches.
+    pub fn with_run_data_key(mut self, key: u64) -> Self {
+        self.run_data_key = Some(key);
+        self
     }
 
     pub fn with_support(mut self, support: bool) -> Self {
@@ -280,11 +307,10 @@ impl TestScanBuilder {
     }
 
     pub fn build(self) -> Arc<dyn ExecutionPlan> {
-        let source = Arc::new(TestSource::new(
-            Arc::clone(&self.schema),
-            self.support,
-            self.batches,
-        ));
+        let mut source =
+            TestSource::new(Arc::clone(&self.schema), self.support, self.batches);
+        source.run_data_key = self.run_data_key;
+        let source = Arc::new(source);
         let base_config =
             FileScanConfigBuilder::new(ObjectStoreUrl::parse("test://").unwrap(), source)
                 .with_file(PartitionedFile::new("test.parquet", 123))
