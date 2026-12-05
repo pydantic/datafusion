@@ -68,7 +68,7 @@ use datafusion_execution::memory_pool::{
 use datafusion_execution::runtime_env::RuntimeEnv;
 use datafusion_physical_expr::LexOrdering;
 use datafusion_physical_expr::PhysicalExpr;
-use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
+use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, lit};
 
 use futures::{Stream, StreamExt, TryStreamExt};
 use log::{debug, trace};
@@ -1763,6 +1763,12 @@ impl DisplayAs for SortExec {
                             "SortExec: TopK(fetch={fetch}), expr=[{}], preserve_partitioning=[{preserve_partitioning}]",
                             self.expr
                         )?;
+                        if let Some(filter) = &self.filter
+                            && let Ok(Some(value)) = filter.read().expr().last_published()
+                            && !value.eq(&lit(true))
+                        {
+                            write!(f, ", filter=[{value}]")?;
+                        }
                         if !self.common_sort_prefix.is_empty() {
                             write!(f, ", sort_prefix=[")?;
                             let mut first = true;

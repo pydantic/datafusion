@@ -85,9 +85,21 @@ pub struct DynamicFilterPhysicalExpr {
     copy_id: u64,
 }
 
-#[derive(Debug)]
 struct Descriptor {
     expression_id: u64,
+    /// The value that the most recent run published, for display only.
+    ///
+    /// `Display` and EXPLAIN ANALYZE have no run context, so they show this
+    /// value. Evaluation never reads it: each run reads its own slot.
+    last_published: RwLock<Option<Arc<dyn PhysicalExpr>>>,
+}
+
+impl std::fmt::Debug for Descriptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Descriptor")
+            .field("expression_id", &self.expression_id)
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for DynamicFilterPhysicalExpr {
@@ -178,8 +190,7 @@ impl Eq for DynamicFilterPhysicalExpr {}
 
 impl Display for DynamicFilterPhysicalExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The plan has no value to show. Each run holds its own.
-        write!(f, "DynamicFilter [ empty ]")
+        self.render(f, |expr, f| write!(f, "{expr}"))
     }
 }
 
@@ -209,7 +220,10 @@ impl DynamicFilterPhysicalExpr {
         Self {
             children,
             remapped_children,
-            descriptor: Arc::new(Descriptor { expression_id }),
+            descriptor: Arc::new(Descriptor {
+                expression_id,
+                last_published: RwLock::new(None),
+            }),
             copy_id: EXPR_ID_SOURCE.next(),
         }
     }
@@ -321,6 +335,7 @@ impl DynamicFilterPhysicalExpr {
         let Some(slot) = self.slot_or_insert(ctx)? else {
             return Ok(());
         };
+        *self.descriptor.last_published.write() = Some(Arc::clone(&new_expr));
         let mut value = slot.value.write();
         value.generation += 1;
         value.expr = new_expr;
@@ -328,6 +343,54 @@ impl DynamicFilterPhysicalExpr {
         // cannot reorder notifications.
         slot.state_watch.send_replace(value.state());
         Ok(())
+    }
+
+    /// Returns the value that the most recent run published, with children
+    /// remapped for this copy, or `None` if no run published a value.
+    ///
+    /// This is for display, such as EXPLAIN ANALYZE, which has no run
+    /// context. Use [`Self::current`] to read the value of a run.
+    pub fn last_published(&self) -> Result<Option<Arc<dyn PhysicalExpr>>> {
+        let Some(expr) = self.descriptor.last_published.read().clone() else {
+            return Ok(None);
+        };
+        Self::remap_children(&self.children, self.remapped_children.as_ref(), expr)
+            .map(Some)
+    }
+
+    /// Replaces every dynamic filter in `expr` with the value that the most
+    /// recent run published, or `true` if no run published one.
+    ///
+    /// This is for display, such as the pruning predicate that EXPLAIN shows.
+    /// Use [`snapshot_physical_expr`] with the run's context to evaluate.
+    ///
+    /// [`snapshot_physical_expr`]: datafusion_physical_expr_common::physical_expr::snapshot_physical_expr
+    pub fn snapshot_last_published(
+        expr: Arc<dyn PhysicalExpr>,
+    ) -> Result<Arc<dyn PhysicalExpr>> {
+        expr.transform_up(|e| match e.downcast_ref::<Self>() {
+            Some(filter) => Ok(Transformed::yes(
+                filter.last_published()?.unwrap_or_else(|| lit(true)),
+            )),
+            None => Ok(Transformed::no(e)),
+        })
+        .data()
+    }
+
+    fn render(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        render_expr: impl FnOnce(
+            Arc<dyn PhysicalExpr>,
+            &mut std::fmt::Formatter<'_>,
+        ) -> std::fmt::Result,
+    ) -> std::fmt::Result {
+        write!(f, "DynamicFilter [ ")?;
+        match self.last_published().map_err(|_| std::fmt::Error)? {
+            Some(expr) => render_expr(expr, f)?,
+            None => write!(f, "empty")?,
+        }
+        write!(f, " ]")
     }
 
     /// Marks this filter complete in the run of `ctx` and notifies the waiters
@@ -466,7 +529,7 @@ impl PhysicalExpr for DynamicFilterPhysicalExpr {
     }
 
     fn fmt_sql(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self}")
+        self.render(f, |expr, f| expr.fmt_sql(f))
     }
 
     fn snapshot(&self, ctx: &EvaluateCtx) -> Result<Option<Arc<dyn PhysicalExpr>>> {
@@ -722,7 +785,12 @@ mod test {
         );
         assert_eq!(filter.current(&run_1).unwrap().to_string(), "a@0 > 1");
         assert_eq!(filter.current(&run_2).unwrap().to_string(), "a@0 > 2");
-        assert_eq!(filter.to_string(), "DynamicFilter [ empty ]");
+        // Display shows the value that the most recent run published.
+        assert_eq!(filter.to_string(), "DynamicFilter [ a@0 > 2 ]");
+        assert_eq!(
+            DynamicFilterPhysicalExpr::new(vec![]).to_string(),
+            "DynamicFilter [ empty ]"
+        );
     }
 
     #[test]
