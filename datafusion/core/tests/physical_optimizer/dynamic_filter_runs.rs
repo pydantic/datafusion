@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use arrow::array::{AsArray, Int32Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Int32Type, Schema, SchemaRef};
-use datafusion::prelude::SessionConfig;
+use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_catalog::memory::DataSourceExec;
 use datafusion_common::config::ConfigOptions;
 use datafusion_common::tree_node::{TreeNode, TreeNodeRecursion};
@@ -25,7 +25,9 @@ use datafusion_physical_optimizer::PhysicalOptimizerRule;
 use datafusion_physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion_physical_plan::joins::{HashJoinExec, PartitionMode};
 use datafusion_physical_plan::sorts::sort::SortExec;
-use datafusion_physical_plan::{ExecutionPlan, collect};
+use datafusion_physical_plan::{
+    ExecutionPlan, collect, collect_partitioned, execute_stream,
+};
 use object_store::memory::InMemory;
 
 use super::pushdown_utils::{RunBatches, TestScanBuilder};
@@ -211,4 +213,201 @@ async fn topk_runs_publish_independent_filters() {
         filter_in_run(&filter, &run_2, probe_values),
         vec![true, false, false, false, false]
     );
+}
+
+/// A session over two Parquet tables: `small(k)` with keys 1, 2, 3 and
+/// `big(k, v)` with keys 1 to 1000 in row groups of 100 rows.
+async fn sql_session(dir: &std::path::Path, target_partitions: usize) -> SessionContext {
+    let config = SessionConfig::new()
+        .with_target_partitions(target_partitions)
+        .set_bool("datafusion.execution.parquet.pushdown_filters", true)
+        .set_usize("datafusion.execution.parquet.max_row_group_size", 100);
+    let ctx = SessionContext::new_with_config(config);
+    let small = dir.join("small.parquet");
+    let big = dir.join("big.parquet");
+    for sql in [
+        format!(
+            "COPY (SELECT CAST(value AS INT) AS k FROM generate_series(1, 3)) \
+             TO '{}' STORED AS PARQUET",
+            small.display()
+        ),
+        format!(
+            "COPY (SELECT CAST(value AS INT) AS k, CAST(value AS INT) AS v \
+             FROM generate_series(1, 1000)) TO '{}' STORED AS PARQUET",
+            big.display()
+        ),
+    ] {
+        ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+    }
+    ctx.register_parquet("small", small.to_str().unwrap(), Default::default())
+        .await
+        .unwrap();
+    ctx.register_parquet("big", big.to_str().unwrap(), Default::default())
+        .await
+        .unwrap();
+    ctx
+}
+
+const JOIN_SQL: &str = "SELECT big.v FROM small JOIN big ON small.k = big.k";
+const TOPK_SQL: &str = "SELECT v FROM big ORDER BY v LIMIT 3";
+
+/// The total `output_rows` of the scans of `table` in `plan`, summed over
+/// every run so far.
+fn scan_output_rows(plan: &Arc<dyn ExecutionPlan>, table: &str) -> usize {
+    let mut rows = 0;
+    plan.apply(|node| {
+        if let Some(scan) = node.downcast_ref::<DataSourceExec>()
+            && let Some(config) = scan.data_source().downcast_ref::<FileScanConfig>()
+            && config
+                .file_groups
+                .iter()
+                .flat_map(|group| group.files())
+                .any(|file| file.object_meta.location.as_ref().ends_with(table))
+        {
+            rows += node.metrics().unwrap().output_rows().unwrap();
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .unwrap();
+    rows
+}
+
+async fn run_with_timeout(
+    plan: &Arc<dyn ExecutionPlan>,
+    task_ctx: Arc<TaskContext>,
+) -> Vec<RecordBatch> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        collect(Arc::clone(plan), task_ctx),
+    )
+    .await
+    .expect("the partitions of one run must share its dynamic filter")
+    .unwrap()
+}
+
+/// Each run of one plan publishes its own hash join filter. The probe scan
+/// prunes in every run, and a later run needs no `reset_state`.
+#[tokio::test]
+async fn sql_hash_join_filter_prunes_in_every_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = sql_session(dir.path(), 4).await;
+    let plan = ctx
+        .sql(JOIN_SQL)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+
+    for run in 1..=3 {
+        let batches = run_with_timeout(&plan, ctx.task_ctx()).await;
+        assert_eq!(values(&batches, 0), vec![1, 2, 3]);
+        // The row filter keeps only the 3 matching probe rows of 1000.
+        assert_eq!(scan_output_rows(&plan, "big.parquet"), 3 * run);
+    }
+}
+
+/// Two concurrent runs of one plan, each with its own `TaskContext`.
+#[tokio::test]
+async fn sql_concurrent_runs_are_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = sql_session(dir.path(), 4).await;
+    for sql in [JOIN_SQL, TOPK_SQL] {
+        let plan = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let (run_1, run_2) = tokio::join!(
+            run_with_timeout(&plan, ctx.task_ctx()),
+            run_with_timeout(&plan, ctx.task_ctx()),
+        );
+        assert_eq!(values(&run_1, 0), vec![1, 2, 3], "{sql}");
+        assert_eq!(values(&run_2, 0), vec![1, 2, 3], "{sql}");
+    }
+}
+
+/// The TopK filter prunes the scan in every run of one plan.
+#[tokio::test]
+async fn sql_topk_filter_prunes_in_every_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = sql_session(dir.path(), 1).await;
+    let plan = ctx
+        .sql(TOPK_SQL)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+
+    let mut previous = 0;
+    for _ in 0..2 {
+        let batches = run_with_timeout(&plan, ctx.task_ctx()).await;
+        assert_eq!(values(&batches, 0), vec![1, 2, 3]);
+        let rows = scan_output_rows(&plan, "big.parquet") - previous;
+        assert!(
+            rows < 1000,
+            "the TopK filter pruned the scan, read {rows} rows"
+        );
+        previous += rows;
+    }
+}
+
+/// Every API that runs the partitions of a plan gives them one `TaskContext`,
+/// so they share the run's dynamic filter. A run that split its partitions
+/// across contexts would wait forever for the build side.
+#[tokio::test]
+async fn sql_execution_apis_share_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = sql_session(dir.path(), 4).await;
+    let timeout = std::time::Duration::from_secs(30);
+
+    let df = ctx.sql(JOIN_SQL).await.unwrap();
+    let batches = tokio::time::timeout(timeout, df.clone().collect())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(values(&batches, 0), vec![1, 2, 3]);
+    let partitions = tokio::time::timeout(timeout, df.clone().collect_partitioned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(values(&partitions.concat(), 0), vec![1, 2, 3]);
+    let streams = df.execute_stream_partitioned().await.unwrap();
+    let mut batches = vec![];
+    for stream in streams {
+        let partition: Vec<RecordBatch> =
+            tokio::time::timeout(timeout, futures::TryStreamExt::try_collect(stream))
+                .await
+                .unwrap()
+                .unwrap();
+        batches.extend(partition);
+    }
+    assert_eq!(values(&batches, 0), vec![1, 2, 3]);
+
+    let plan = ctx
+        .sql(JOIN_SQL)
+        .await
+        .unwrap()
+        .create_physical_plan()
+        .await
+        .unwrap();
+    let partitions = tokio::time::timeout(
+        timeout,
+        collect_partitioned(Arc::clone(&plan), ctx.task_ctx()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(values(&partitions.concat(), 0), vec![1, 2, 3]);
+    // A `TaskContext` is one run, so another execution uses a new one.
+    let stream = execute_stream(Arc::clone(&plan), ctx.task_ctx()).unwrap();
+    let batches: Vec<RecordBatch> =
+        tokio::time::timeout(timeout, futures::TryStreamExt::try_collect(stream))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(values(&batches, 0), vec![1, 2, 3]);
 }

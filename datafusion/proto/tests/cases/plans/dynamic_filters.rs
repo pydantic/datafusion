@@ -26,6 +26,8 @@ use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_plan::aggregates::{
     AggregateExec, AggregateMode, PhysicalGroupBy,
 };
+
+use datafusion::physical_plan::collect;
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::expressions::{
     BinaryExpr, Column, DynamicFilterPhysicalExpr, PhysicalSortExpr, lit,
@@ -38,9 +40,9 @@ use datafusion::physical_plan::{
     ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, PhysicalExpr,
     PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream, displayable,
 };
-use datafusion::prelude::SessionContext;
+use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_common::config::{ConfigOptions, TableParquetOptions};
-use datafusion_common::tree_node::TreeNodeRecursion;
+use datafusion_common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion_common::{NullEquality, Result, internal_datafusion_err, internal_err};
 use datafusion_datasource::file::FileSource;
 use datafusion_expr::ColumnarValue;
@@ -405,6 +407,67 @@ fn test_dynamic_filter_serializes_only_the_descriptor() -> Result<()> {
     assert_eq!(decoded.current(&fresh)?.to_string(), "true");
     // The run that published the value shares the slot by `expression_id`.
     assert_eq!(decoded.current(&run)?.to_string(), "false");
+    Ok(())
+}
+
+/// A hash join plan with a dynamic filter still prunes after a proto round
+/// trip: the deserialized plan publishes the filter in its own run, and the
+/// probe scan reads only the matching rows.
+#[tokio::test]
+async fn test_deserialized_dynamic_filter_plan_prunes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = SessionConfig::new()
+        .with_target_partitions(2)
+        .set_bool("datafusion.execution.parquet.pushdown_filters", true);
+    let ctx = SessionContext::new_with_config(config);
+    let small = dir.path().join("small.parquet");
+    let big = dir.path().join("big.parquet");
+    for sql in [
+        format!(
+            "COPY (SELECT CAST(value AS INT) AS k FROM generate_series(1, 3)) \
+             TO '{}' STORED AS PARQUET",
+            small.display()
+        ),
+        format!(
+            "COPY (SELECT CAST(value AS INT) AS k FROM generate_series(1, 1000)) \
+             TO '{}' STORED AS PARQUET",
+            big.display()
+        ),
+    ] {
+        ctx.sql(&sql).await?.collect().await?;
+    }
+    ctx.register_parquet("small", small.to_str().unwrap(), Default::default())
+        .await?;
+    ctx.register_parquet("big", big.to_str().unwrap(), Default::default())
+        .await?;
+    let plan = ctx
+        .sql("SELECT big.k FROM small JOIN big ON small.k = big.k")
+        .await?
+        .create_physical_plan()
+        .await?;
+
+    let codec = DefaultPhysicalExtensionCodec {};
+    let converter = DeduplicatingProtoConverter {};
+    let deserialized = roundtrip_test_and_return(plan, &ctx, &codec, &converter)?;
+    let batches = collect(Arc::clone(&deserialized), ctx.task_ctx()).await?;
+    let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(rows, 3);
+
+    // The probe scan's row filter kept only the 3 matching rows of 1000.
+    let mut probe_rows = None;
+    deserialized.apply(|node| {
+        if let Some(scan) = node.downcast_ref::<DataSourceExec>()
+            && scan
+                .data_source()
+                .downcast_ref::<FileScanConfig>()
+                .and_then(|config| config.file_source().filter())
+                .is_some()
+        {
+            probe_rows = node.metrics().and_then(|m| m.output_rows());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    assert_eq!(probe_rows, Some(3));
     Ok(())
 }
 
@@ -1192,8 +1255,7 @@ async fn test_dynamic_filter_roundtrip_after_execution_and_reset() -> Result<()>
         "SELECT min(id), max(id) FROM big WHERE id % 2 = 0",
     ] {
         let plan = ctx.sql(sql).await?.create_physical_plan().await?;
-        let expected =
-            datafusion::physical_plan::collect(Arc::clone(&plan), ctx.task_ctx()).await?;
+        let expected = collect(Arc::clone(&plan), ctx.task_ctx()).await?;
         let display = displayable(plan.as_ref()).indent(true).to_string();
         assert!(display.contains("DynamicFilter ["), "{sql}: {display}");
 
@@ -1201,7 +1263,7 @@ async fn test_dynamic_filter_roundtrip_after_execution_and_reset() -> Result<()>
         let bytes = datafusion_proto::bytes::physical_plan_to_bytes(plan)?;
         let decoded =
             datafusion_proto::bytes::physical_plan_from_bytes(&bytes, &ctx.task_ctx())?;
-        let actual = datafusion::physical_plan::collect(decoded, ctx.task_ctx()).await?;
+        let actual = collect(decoded, ctx.task_ctx()).await?;
         assert_eq!(
             pretty_format_batches(&actual)?.to_string(),
             pretty_format_batches(&expected)?.to_string(),
