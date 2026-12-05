@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+
+use datafusion_physical_expr_common::evaluate_ctx::RunState;
 
 use datafusion_execution::TaskContext;
 use datafusion_execution::config::SessionConfig;
@@ -45,6 +47,10 @@ pub struct FFI_TaskContext {
     /// Returns a vec of name-function pairs for window functions.
     pub window_functions: unsafe extern "C" fn(&Self) -> SVec<(SString, FFI_WindowUDF)>,
 
+    /// Return the id of the run, see [`RunState::id`]. The foreign library
+    /// gives every task context of one run the same local [`RunState`].
+    pub run_id: unsafe extern "C" fn(&Self) -> u64,
+
     /// Release the memory of the private data when it is no longer being used.
     pub release: unsafe extern "C" fn(arg: &mut Self),
 
@@ -69,6 +75,27 @@ impl FFI_TaskContext {
             &(*private_data).ctx
         }
     }
+}
+
+unsafe extern "C" fn run_id_fn_wrapper(ctx: &FFI_TaskContext) -> u64 {
+    unsafe { ctx.inner().run_state().id() }
+}
+
+/// The local [`RunState`] of each foreign run, by [`RunState::id`].
+///
+/// The entries are weak, so a run's state lives as long as the task contexts
+/// of the run that this library holds.
+fn local_run_state(run_id: u64) -> Arc<RunState> {
+    static RUNS: LazyLock<Mutex<HashMap<u64, Weak<RunState>>>> =
+        LazyLock::new(Mutex::default);
+    let mut runs = RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(run_state) = runs.get(&run_id).and_then(Weak::upgrade) {
+        return run_state;
+    }
+    runs.retain(|_, run_state| run_state.strong_count() > 0);
+    let run_state = Arc::new(RunState::new());
+    runs.insert(run_id, Arc::downgrade(&run_state));
+    run_state
 }
 
 unsafe extern "C" fn session_id_fn_wrapper(ctx: &FFI_TaskContext) -> SString {
@@ -162,6 +189,7 @@ impl From<Arc<TaskContext>> for FFI_TaskContext {
             scalar_functions: scalar_functions_fn_wrapper,
             aggregate_functions: aggregate_functions_fn_wrapper,
             window_functions: window_functions_fn_wrapper,
+            run_id: run_id_fn_wrapper,
             release: release_fn_wrapper,
             private_data: Box::into_raw(private_data).cast::<c_void>(),
             library_marker_id: crate::get_library_marker_id,
@@ -217,17 +245,21 @@ impl From<FFI_TaskContext> for Arc<TaskContext> {
                 .collect();
 
             let runtime = Arc::new(RuntimeEnv::default());
+            let run_state = local_run_state((ffi_ctx.run_id)(&ffi_ctx));
 
-            Arc::new(TaskContext::new(
-                task_id,
-                session_id,
-                session_config,
-                scalar_functions,
-                HashMap::new(),
-                aggregate_functions,
-                window_functions,
-                runtime,
-            ))
+            Arc::new(
+                TaskContext::new(
+                    task_id,
+                    session_id,
+                    session_config,
+                    scalar_functions,
+                    HashMap::new(),
+                    aggregate_functions,
+                    window_functions,
+                    runtime,
+                )
+                .with_run_state(run_state),
+            )
         }
     }
 }
@@ -274,5 +306,26 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    /// The partitions of one run cross the boundary as separate task contexts.
+    /// The foreign side gives them one local run state, and other runs another.
+    #[test]
+    fn ffi_task_ctx_shares_run_state_within_a_run() {
+        let foreign = |ctx: &Arc<TaskContext>| -> Arc<TaskContext> {
+            let mut ffi_task_ctx = FFI_TaskContext::from(Arc::clone(ctx));
+            ffi_task_ctx.library_marker_id = crate::mock_foreign_marker_id;
+            ffi_task_ctx.into()
+        };
+        let run_1 = SessionContext::new().task_ctx();
+        let run_2 = SessionContext::new().task_ctx();
+        let partition_0 = foreign(&run_1);
+        let partition_1 = foreign(&run_1);
+        let other_run = foreign(&run_2);
+        assert!(Arc::ptr_eq(
+            partition_0.run_state(),
+            partition_1.run_state()
+        ));
+        assert!(!Arc::ptr_eq(partition_0.run_state(), other_run.run_state()));
     }
 }

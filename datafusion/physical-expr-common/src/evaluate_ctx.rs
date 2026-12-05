@@ -40,15 +40,33 @@ use parking_lot::Mutex;
 /// components can key their state by the same id.
 ///
 /// [`PhysicalExpr::expression_id`]: crate::physical_expr::PhysicalExpr::expression_id
-#[derive(Default)]
 pub struct RunState {
+    id: u64,
     entries: Mutex<HashMap<(TypeId, u64), Arc<dyn Any + Send + Sync>>>,
+}
+
+impl Default for RunState {
+    fn default() -> Self {
+        Self {
+            id: RunStateKey::new().get(),
+            entries: Mutex::default(),
+        }
+    }
 }
 
 impl RunState {
     /// Creates an empty `RunState`.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns a process-wide unique id of this run.
+    ///
+    /// Code that cannot share the `RunState` itself, such as a library across
+    /// the FFI boundary, can use the id to give every call of one run the same
+    /// local `RunState`.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Returns the `T` entry for `id`, or `None` if it is missing.

@@ -6,7 +6,7 @@ pub(crate) mod metrics;
 pub(crate) mod partitioning;
 pub(crate) mod sort;
 
-use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
+use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 use std::ffi::c_void;
 use std::fmt::{Display, Formatter};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -184,7 +184,7 @@ unsafe extern "C" fn evaluate_fn_wrapper(
     let batch = sresult_return!(wrapped_array_to_record_batch(batch));
     sresult!(
         expr.inner()
-            .evaluate(&batch, EvaluateCtx::empty())
+            .evaluate(&batch, &foreign_call_ctx())
             .and_then(FFI_ColumnarValue::try_from)
     )
 }
@@ -217,7 +217,7 @@ unsafe extern "C" fn evaluate_selection_fn_wrapper(
     );
     sresult!(
         expr.inner()
-            .evaluate_selection(&batch, selection, EvaluateCtx::empty())
+            .evaluate_selection(&batch, selection, &foreign_call_ctx())
             .and_then(FFI_ColumnarValue::try_from)
     )
 }
@@ -362,20 +362,28 @@ unsafe extern "C" fn fmt_sql_fn_wrapper(expr: &FFI_PhysicalExpr) -> FFI_Result<S
     FFI_Result::Ok(result.into())
 }
 
+/// The context of a call that crosses the FFI boundary.
+///
+/// The C ABI does not carry the caller's run state, so each call evaluates in
+/// a new, empty run. A dynamic filter then reads as `true`, which keeps every
+/// row, and the debug check for a missing run state does not fire.
+fn foreign_call_ctx() -> EvaluateCtx {
+    EvaluateCtx::new().with_run_state(Arc::new(RunState::new()))
+}
+
 unsafe extern "C" fn snapshot_fn_wrapper(
     expr: &FFI_PhysicalExpr,
 ) -> FFI_Result<FFI_Option<FFI_PhysicalExpr>> {
     let expr = expr.inner();
     sresult!(
-        // FFI follow-up: the C ABI cannot carry the run state.
-        expr.snapshot(EvaluateCtx::empty())
+        expr.snapshot(&foreign_call_ctx())
             .map(|snapshot| snapshot.map(FFI_PhysicalExpr::from).into())
     )
 }
 
 unsafe extern "C" fn snapshot_generation_fn_wrapper(expr: &FFI_PhysicalExpr) -> u64 {
     let expr = expr.inner();
-    expr.snapshot_generation(EvaluateCtx::empty())
+    expr.snapshot_generation(&foreign_call_ctx())
 }
 
 unsafe extern "C" fn is_volatile_node_fn_wrapper(expr: &FFI_PhysicalExpr) -> bool {
@@ -989,6 +997,35 @@ mod tests {
         let left = format!("{}", fmt_sql(original.as_ref()));
         let right = format!("{}", fmt_sql(foreign_expr.as_ref()));
         assert_eq!(left, right);
+    }
+
+    /// A dynamic filter crosses the FFI boundary without a run state. It
+    /// evaluates and snapshots as `true` instead of failing.
+    #[test]
+    fn ffi_dynamic_filter_evaluates_without_run_state() -> Result<(), DataFusionError> {
+        use arrow::array::{AsArray, Int32Array};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
+
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        let filter: Arc<dyn PhysicalExpr> = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::new(Column::new("a", 0))],
+        ));
+        let mut ffi_expr = FFI_PhysicalExpr::from(filter);
+        ffi_expr.library_marker_id = crate::mock_foreign_marker_id;
+        let foreign_expr: Arc<dyn PhysicalExpr> = (&ffi_expr).into();
+
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
+        )?;
+        let result = foreign_expr
+            .evaluate(&batch, EvaluateCtx::empty())?
+            .into_array(batch.num_rows())?;
+        assert_eq!(result.as_boolean().true_count(), 3);
+        let snapshot = foreign_expr.snapshot(EvaluateCtx::empty())?;
+        assert_eq!(snapshot.map(|e| e.to_string()), Some("true".to_string()));
+        Ok(())
     }
 
     #[test]
