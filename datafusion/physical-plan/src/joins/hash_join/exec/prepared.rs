@@ -111,7 +111,7 @@ impl HashJoinExec {
     ///   embedding executor. This method does not provide a cache.
     ///
     /// Errors and cancellation release unfinished work. `config` controls
-    /// perfect-map and dynamic-filter choices. Byte keys use hash membership
+    /// perfect-map and dynamic-filter choices. `ctx` evaluates the build keys. Byte keys use hash membership
     /// to avoid copying payloads into range bounds and IN-list literals.
     /// Consumer-local dynamic-filter allocations are outside this reservation.
     ///
@@ -124,13 +124,14 @@ impl HashJoinExec {
     /// # use std::sync::Arc;
     /// # use datafusion_common::{Result, config::ConfigOptions};
     /// # use datafusion_execution::memory_pool::MemoryPool;
+    /// # use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     /// # use datafusion_physical_plan::SendableRecordBatchStream;
     /// # use datafusion_physical_plan::joins::HashJoinExec;
     /// # async fn example(first_join: HashJoinExec, second_join: HashJoinExec,
     /// #     dimension_snapshot: SendableRecordBatchStream,
     /// #     durable_pool: Arc<dyn MemoryPool>, config: Arc<ConfigOptions>) -> Result<()> {
     /// let prepared = first_join
-    ///     .prepare_build(dimension_snapshot, durable_pool, config)
+    ///     .prepare_build(dimension_snapshot, durable_pool, config, &EvaluateCtx::for_run(Arc::default()))
     ///     .await?;
     /// let first = first_join.builder()
     ///     .with_prepared_build(Arc::clone(&prepared))
@@ -147,6 +148,7 @@ impl HashJoinExec {
         input: SendableRecordBatchStream,
         pool: Arc<dyn MemoryPool>,
         config: Arc<ConfigOptions>,
+        ctx: &EvaluateCtx,
     ) -> Result<Arc<PreparedHashJoinBuild>> {
         let keys = prepared_key_indices(self)?;
         let schema = self.left.schema();
@@ -189,6 +191,7 @@ impl HashJoinExec {
             None,
             count,
             BuildMode::Prepared,
+            ctx.clone(),
         )
         .await?;
         Ok(Arc::new(PreparedHashJoinBuild {

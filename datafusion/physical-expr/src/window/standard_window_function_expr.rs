@@ -3,6 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::{PhysicalExpr, PhysicalSortExpr};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
 use arrow::array::ArrayRef;
 use arrow::datatypes::{FieldRef, SchemaRef};
@@ -43,8 +44,12 @@ pub trait StandardWindowFunctionExpr: Send + Sync + std::fmt::Debug {
     /// batch and return an [`ArrayRef`].
     ///
     /// Typically, the resulting vector is a single element vector.
-    fn evaluate_args(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>> {
-        evaluate_expressions_to_arrays(&self.expressions(), batch)
+    fn evaluate_args(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<Vec<ArrayRef>> {
+        evaluate_expressions_to_arrays(&self.expressions(), batch, ctx)
     }
 
     /// Create a [`PartitionEvaluator`] for evaluating the function on

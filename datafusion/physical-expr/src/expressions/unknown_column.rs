@@ -4,6 +4,7 @@
 
 //! UnKnownColumn expression
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -54,7 +55,11 @@ impl PhysicalExpr for UnKnownColumn {
     }
 
     /// Evaluate the expression
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         internal_err!("UnKnownColumn::evaluate() should not be called")
     }
 

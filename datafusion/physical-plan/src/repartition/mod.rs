@@ -6,6 +6,7 @@
 //! partitions to M output partitions based on a partitioning scheme, optionally
 //! maintaining the order of the input rows in the output.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::fmt::{Debug, Display, Formatter};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -614,6 +615,7 @@ impl RepartitionExecState {
                 // preserve_order depends on partition index to start from 0
                 if preserve_order { 0 } else { i },
                 num_input_partitions,
+                context.evaluate_ctx(),
             ));
 
             // In a separate task, wait for each input to be done
@@ -637,6 +639,7 @@ impl RepartitionExecState {
 pub struct BatchPartitioner {
     state: BatchPartitionerState,
     timer: metrics::Time,
+    eval_ctx: EvaluateCtx,
 }
 
 enum BatchPartitionerState {
@@ -835,12 +838,12 @@ impl PhysicalExpr for RangeExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         if self.router.split_points().is_empty() {
             return Ok(ColumnarValue::Scalar(ScalarValue::UInt64(Some(0))));
         }
 
-        let arrays = evaluate_expressions_to_arrays(self.on_columns.iter(), batch)?;
+        let arrays = evaluate_expressions_to_arrays(self.on_columns.iter(), batch, ctx)?;
         let mut partition_ids = Vec::with_capacity(batch.num_rows());
         self.router
             .route_partition_ids(&arrays, &mut partition_ids)?;
@@ -1040,6 +1043,7 @@ impl BatchPartitioner {
                 indices: vec![vec![]; num_partitions],
             },
             timer,
+            eval_ctx: EvaluateCtx::planning().clone(),
         })
     }
 
@@ -1066,6 +1070,7 @@ impl BatchPartitioner {
                 next_idx: (input_partition * num_partitions) / num_input_partitions,
             },
             timer,
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 
@@ -1154,6 +1159,7 @@ impl BatchPartitioner {
                 indices: vec![vec![]; num_partitions],
             },
             timer,
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
     }
 
@@ -1233,6 +1239,11 @@ impl BatchPartitioner {
     /// ```
     ///
     /// The sync [`partition`](Self::partition) method is implemented on top of this.
+    pub(crate) fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
+    }
+
     pub fn partition_iter(
         &mut self,
         batch: RecordBatch,
@@ -1256,8 +1267,11 @@ impl BatchPartitioner {
                     // Tracking time required for distributing indexes across output partitions
                     let timer = self.timer.timer();
 
-                    let arrays =
-                        evaluate_expressions_to_arrays(exprs.as_slice(), &batch)?;
+                    let arrays = evaluate_expressions_to_arrays(
+                        exprs.as_slice(),
+                        &batch,
+                        &self.eval_ctx,
+                    )?;
 
                     hash_buffer.clear();
                     hash_buffer.resize(batch.num_rows(), 0);
@@ -1296,6 +1310,7 @@ impl BatchPartitioner {
                         let arrays = evaluate_expressions_to_arrays(
                             ordering.iter().map(|e| &e.expr),
                             &batch,
+                            &self.eval_ctx,
                         )?;
 
                         for v in indices.iter_mut() {
@@ -1862,6 +1877,7 @@ impl ExecutionPlan for RepartitionExec {
                     MemoryConsumer::new(format!("{name}[Merge {partition}]"))
                         .register(context.memory_pool());
                 StreamingMergeBuilder::new()
+                    .with_evaluate_ctx(context.evaluate_ctx())
                     .with_streams(input_streams)
                     .with_schema(schema_captured)
                     .with_expressions(&sort_exprs.unwrap())
@@ -2280,6 +2296,7 @@ impl RepartitionExec {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     /// Pulls data from the specified input plan, feeding it to the
     /// output partitions based on the desired partitioning
     ///
@@ -2292,6 +2309,7 @@ impl RepartitionExec {
         metrics: RepartitionMetrics,
         input_partition: usize,
         num_input_partitions: usize,
+        eval_ctx: EvaluateCtx,
     ) -> Result<()> {
         let mut partitioner = match (partitioning, range_router) {
             (Partitioning::Range(range_partitioning), Some(router)) => {
@@ -2310,7 +2328,8 @@ impl RepartitionExec {
                 input_partition,
                 num_input_partitions,
             )?,
-        };
+        }
+        .with_evaluate_ctx(eval_ctx);
 
         // While there are still outputs to send to, keep pulling inputs
         let mut batches_until_yield = partitioner.num_partitions();
@@ -3524,7 +3543,7 @@ mod tests {
             )],
         )?;
 
-        let res = expr.evaluate(&batch)?;
+        let res = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };
@@ -3579,7 +3598,7 @@ mod tests {
             ],
         )?;
 
-        let res = expr.evaluate(&batch)?;
+        let res = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };
@@ -3615,7 +3634,7 @@ mod tests {
             vec![Arc::new(Int64Array::from(vec![Some(50), Some(200)]))],
         )?;
 
-        let res = expr.evaluate(&batch)?;
+        let res = expr.evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?;
         let ColumnarValue::Array(array) = res else {
             panic!("expected array result");
         };

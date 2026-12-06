@@ -10,6 +10,7 @@ use crate::{PhysicalExpr, split_conjunction};
 use arrow::array::{Array, RecordBatch};
 use datafusion_common::{Column, HashMap, ScalarValue};
 use datafusion_expr::{Operator, Volatility};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::HashSet;
 use std::fmt::{self, Display, Formatter};
 use std::sync::Arc;
@@ -430,7 +431,7 @@ fn project_struct_in_list(
         )
         .ok()?;
         let array = accessor
-            .evaluate(&batch)
+            .evaluate(&batch, EvaluateCtx::planning())
             .ok()?
             .into_array_of_size(batch.num_rows())
             .ok()?;

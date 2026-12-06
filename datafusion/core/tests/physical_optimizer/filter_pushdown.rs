@@ -26,9 +26,11 @@ use datafusion_common::{
     config::ConfigOptions,
     tree_node::{TreeNode, TreeNodeRecursion},
 };
+use datafusion_datasource::file_scan_config::FileScanConfig;
 use datafusion_datasource::{
     PartitionedFile, file_groups::FileGroup, file_scan_config::FileScanConfigBuilder,
 };
+use datafusion_execution::TaskContext;
 use datafusion_execution::object_store::ObjectStoreUrl;
 use datafusion_expr::ScalarUDF;
 use datafusion_functions::math::random::RandomFunc;
@@ -45,6 +47,7 @@ use datafusion_physical_expr::{
     Partitioning, RangePartitioning, ScalarFunctionExpr, SplitPoint,
     aggregate::AggregateExprBuilder,
 };
+use datafusion_physical_expr_common::physical_expr::snapshot_physical_expr;
 use datafusion_physical_optimizer::{
     PhysicalOptimizerRule, filter_pushdown::FilterPushdown,
 };
@@ -998,6 +1001,46 @@ async fn optimize_and_collect_pushdown_plan(
     (plan, batches)
 }
 
+/// Like [`optimize_and_collect_pushdown_plan`], and also returns the
+/// `TaskContext` of the run, which holds the dynamic filter values.
+async fn optimize_and_collect_pushdown_plan_in_run(
+    plan: Arc<dyn ExecutionPlan>,
+    config: ConfigOptions,
+) -> (Arc<dyn ExecutionPlan>, Vec<RecordBatch>, Arc<TaskContext>) {
+    let plan = FilterPushdown::new_post_optimization()
+        .optimize(plan, &config)
+        .unwrap();
+    let session_ctx =
+        SessionContext::new_with_config(SessionConfig::from(config).with_batch_size(10));
+    session_ctx.register_object_store(
+        ObjectStoreUrl::parse("test://").unwrap().as_ref(),
+        Arc::new(InMemory::new()),
+    );
+    let task_ctx = session_ctx.state().task_ctx();
+    let batches = collect(Arc::clone(&plan), Arc::clone(&task_ctx))
+        .await
+        .unwrap();
+    (plan, batches, task_ctx)
+}
+
+/// The values, in the run of `task_ctx`, of the predicates pushed into the
+/// scans of `plan`.
+fn pushed_filter_values(plan: &Arc<dyn ExecutionPlan>, task_ctx: &TaskContext) -> String {
+    let ctx = task_ctx.evaluate_ctx();
+    let mut values = vec![];
+    plan.apply(|node| {
+        if let Some(scan) = node.downcast_ref::<DataSourceExec>()
+            && let Some(config) = scan.data_source().downcast_ref::<FileScanConfig>()
+            && let Some(filter) = config.file_source().filter()
+        {
+            values.push(snapshot_physical_expr(filter, &ctx)?.to_string());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .unwrap();
+    values.join("\n")
+}
+
 // Not portable to sqllogictest: this test pins `PartitionMode::Partitioned`
 // by hand-wiring `RepartitionExec(Hash, 12)` on both join sides. A SQL
 // INNER JOIN over small parquet inputs plans as `CollectLeft`, so the
@@ -1149,7 +1192,7 @@ async fn test_hashjoin_dynamic_filter_pushdown_partitioned() {
     #[cfg(not(feature = "force_hash_collisions"))]
     insta::assert_snapshot!(
         format_plan_for_test(&plan),
-        @r"
+        @"
     - SortExec: expr=[a@0 DESC NULLS LAST], preserve_partitioning=[false]
     -   CoalescePartitionsExec
     -     HashJoinExec: mode=Partitioned, join_type=Inner, on=[(a@0, a@0), (b@1, b@1)]
@@ -1365,7 +1408,7 @@ async fn test_hashjoin_dynamic_filter_pushdown_range_partitioned() {
     // Now check what our filter looks like
     insta::assert_snapshot!(
         format_plan_for_test(&plan),
-        @r"
+        @"
     - SortExec: expr=[a@0 DESC NULLS LAST], preserve_partitioning=[false]
     -   CoalescePartitionsExec
     -     HashJoinExec: mode=Partitioned, join_type=Inner, on=[(a@0, a@0), (b@1, b@1)]
@@ -1494,7 +1537,7 @@ async fn test_hashjoin_dynamic_filter_pushdown_collect_left() {
     // Now check what our filter looks like
     insta::assert_snapshot!(
         format_plan_for_test(&plan),
-        @r"
+        @"
     - SortExec: expr=[a@0 DESC NULLS LAST], preserve_partitioning=[false]
     -   CoalescePartitionsExec
     -     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(a@0, a@0), (b@1, b@1)]
@@ -2824,7 +2867,7 @@ async fn test_hashjoin_dynamic_filter_transferred_through_nested_join() {
     // all four `mid` keys, and the upper join's filter rewritten over `x`.
     insta::assert_snapshot!(
         format_plan_for_test(&plan).to_string(),
-        @r"
+        @"
     - SortExec: expr=[x@3 ASC NULLS LAST], preserve_partitioning=[false]
     -   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(t@0, m@0)]
     -     DataSourceExec: file_groups={1 group: [[test.parquet]]}, projection=[t], file_type=test, pushdown_supported=true
@@ -3840,7 +3883,7 @@ async fn test_hashjoin_dynamic_filter_all_partitions_empty() {
     // Test that filters are pushed down correctly to each side of the join
     insta::assert_snapshot!(
         format_plan_for_test(&plan),
-        @r"
+        @"
     - HashJoinExec: mode=Partitioned, join_type=Inner, on=[(a@0, a@0), (b@1, b@1)]
     -   RepartitionExec: partitioning=Hash([a@0, b@1], 4), input_partitions=1
     -     DataSourceExec: file_groups={1 group: [[test.parquet]]}, projection=[a, b], file_type=test, pushdown_supported=true
@@ -3930,10 +3973,11 @@ async fn test_hashjoin_hash_table_pushdown_partitioned() {
     config.optimizer.hash_join_inlist_pushdown_max_size = 1;
     config.execution.parquet.pushdown_filters = true;
     config.optimizer.enable_dynamic_filter_pushdown = true;
-    let (plan, batches) = optimize_and_collect_pushdown_plan(plan, config).await;
+    let (plan, batches, task_ctx) =
+        optimize_and_collect_pushdown_plan_in_run(plan, config).await;
 
     // Verify that hash_lookup is used instead of IN (SET)
-    let plan_str = format_plan_for_test(&plan).to_string();
+    let plan_str = pushed_filter_values(&plan, &task_ctx);
     assert!(
         plan_str.contains("hash_lookup"),
         "Expected hash_lookup in plan but got: {plan_str}"
@@ -4031,10 +4075,11 @@ async fn test_hashjoin_hash_table_pushdown_collect_left() {
     config.optimizer.hash_join_inlist_pushdown_max_size = 1;
     config.execution.parquet.pushdown_filters = true;
     config.optimizer.enable_dynamic_filter_pushdown = true;
-    let (plan, batches) = optimize_and_collect_pushdown_plan(plan, config).await;
+    let (plan, batches, task_ctx) =
+        optimize_and_collect_pushdown_plan_in_run(plan, config).await;
 
     // Verify that hash_lookup is used instead of IN (SET)
-    let plan_str = format_plan_for_test(&plan).to_string();
+    let plan_str = pushed_filter_values(&plan, &task_ctx);
     assert!(
         plan_str.contains("hash_lookup"),
         "Expected hash_lookup in plan but got: {plan_str}"
@@ -4333,11 +4378,15 @@ async fn test_nlj_dynamic_filter_pushdown_from_hashjoin() {
                 ObjectStoreUrl::parse("test://").unwrap().as_ref(),
                 Arc::new(InMemory::new()),
             );
-            let batches = collect(Arc::clone(&plan), ctx.task_ctx()).await.unwrap();
+            let task_ctx = ctx.task_ctx();
+            let batches = collect(Arc::clone(&plan), Arc::clone(&task_ctx))
+                .await
+                .unwrap();
             assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
             if enabled {
                 let dynamic = plan.dynamic_expressions_produced().remove(0);
-                assert_ne!(dynamic.snapshot().unwrap().unwrap().to_string(), "true");
+                let snapshot = dynamic.snapshot(&task_ctx.evaluate_ctx()).unwrap();
+                assert_ne!(snapshot.unwrap().to_string(), "true");
             }
             results.push(pretty_format_batches(&batches).unwrap().to_string());
         }

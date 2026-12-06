@@ -154,7 +154,8 @@ impl ClusteredPartialAggregateStream {
             agg,
             partition,
             Arc::clone(&schema),
-        )?;
+        )?
+        .with_evaluate_ctx(context.evaluate_ctx());
         let reservation =
             MemoryConsumer::new(format!("ClusteredPartialAggregateStream[{partition}]"))
                 .with_can_spill(matches!(

@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::collections::HashMap;
 use std::fmt;
 use std::mem::size_of;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::vec;
 
 use crate::execution_plan::{
@@ -88,7 +89,7 @@ use datafusion_functions_aggregate_common::min_max::{MaxAccumulator, MinAccumula
 use datafusion_physical_expr::equivalence::{
     ProjectionMapping, join_equivalence_properties,
 };
-use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, lit};
+use datafusion_physical_expr::expressions::{Column, DynamicFilterPhysicalExpr};
 use datafusion_physical_expr::projection::{ProjectionRef, combine_projections};
 use datafusion_physical_expr::{PhysicalExpr, PhysicalExprRef};
 
@@ -550,11 +551,6 @@ impl HashJoinExecBuilder {
         self.exec.left_fut = Default::default();
         self.exec.regular_left_fut = Default::default();
 
-        if let Some(dynamic_filter) = &mut self.exec.dynamic_filter {
-            dynamic_filter.filter.reset();
-            dynamic_filter.build_accumulator = OnceLock::new();
-        }
-
         self.exec.metrics = ExecutionPlanMetricsSet::new();
 
         self
@@ -577,9 +573,6 @@ impl HashJoinExecBuilder {
             exec.left_fut = Default::default();
             exec.regular_left_fut = Default::default();
             exec.metrics = ExecutionPlanMetricsSet::new();
-            if let Some(filter) = &mut exec.dynamic_filter {
-                filter.build_accumulator = OnceLock::new();
-            }
         }
         // Before `not_in`, whose value key checks assume some keys.
         if exec.on.is_empty() {
@@ -983,10 +976,11 @@ pub struct HashJoinExec {
 #[derive(Clone)]
 struct HashJoinExecDynamicFilter {
     /// Dynamic filter that we'll update with the results of the build side once that is done.
+    ///
+    /// Each run keeps its build accumulator in its `RunState`, keyed by the
+    /// filter's `expression_id`. The accumulator is created at execution time
+    /// to use the actual partition counts.
     filter: Arc<DynamicFilterPhysicalExpr>,
-    /// Build accumulator to collect build-side information (hash maps and/or bounds) from each partition.
-    /// It is lazily initialized during execution to make sure we use the actual execution time partition counts.
-    build_accumulator: OnceLock<Arc<SharedBuildAccumulator>>,
 }
 
 impl fmt::Debug for HashJoinExec {
@@ -1061,7 +1055,7 @@ impl HashJoinExec {
         // Dynamic filter will be created from build side values (left side) and applied to probe side (right side)
         let right_keys: Vec<_> = on.iter().map(|(_, r)| Arc::clone(r)).collect();
         // Initialize with a placeholder expression (true) that will be updated when the hash table is built
-        Arc::new(DynamicFilterPhysicalExpr::new(right_keys, lit(true)))
+        Arc::new(DynamicFilterPhysicalExpr::new(right_keys))
     }
 
     /// Join types whose output rows all carry a matching key on both sides.
@@ -1296,7 +1290,6 @@ impl HashJoinExec {
             filter,
             // Initialize with an empty accumulator which will be lazily populated
             // during execution.
-            build_accumulator: OnceLock::new(),
         });
         Ok(self)
     }
@@ -1787,19 +1780,22 @@ impl ExecutionPlan for HashJoinExec {
                         .iter()
                         .map(|(_, right_expr)| Arc::clone(right_expr))
                         .collect::<Vec<_>>();
-                    Some(Arc::clone(df.build_accumulator.get_or_init(|| {
-                        Arc::new(SharedBuildAccumulator::new_from_partition_mode(
+                    let init = || {
+                        SharedBuildAccumulator::new_from_partition_mode(
                             self.mode,
                             self.left.as_ref(),
                             self.right.as_ref(),
-                            filter,
+                            Arc::clone(&filter),
+                            Arc::downgrade(context.run_state()),
                             on_right,
                             repartition_random_state,
                             self.null_equality,
                             not_in,
                             &context.session_config().options().optimizer,
-                        ))
-                    })))
+                        )
+                    };
+                    let id = filter.expression_id().expect("dynamic filters have an id");
+                    Some(context.run_state().get_or_insert_with(id, init))
                 })
             })
             .flatten()
@@ -1842,6 +1838,7 @@ impl ExecutionPlan for HashJoinExec {
                 not_in,
                 array_map_created_count.clone(),
                 BuildMode::Ordinary,
+                context.evaluate_ctx(),
             ))
         };
 
@@ -1914,6 +1911,7 @@ impl ExecutionPlan for HashJoinExec {
                 probe_schema: right_stream.schema(),
                 column_indices: column_indices_after_projection,
                 fetch: self.fetch,
+                eval_ctx: context.evaluate_ctx(),
             };
             return Ok(RegularHashJoinStream::new(
                 build,
@@ -1965,6 +1963,7 @@ impl ExecutionPlan for HashJoinExec {
             build_accumulator,
             self.mode,
             self.fetch,
+            context.evaluate_ctx(),
         )))
     }
 
@@ -2212,7 +2211,6 @@ impl ExecutionPlan for HashJoinExec {
                         .builder()
                         .with_dynamic_filter(Some(HashJoinExecDynamicFilter {
                             filter: dynamic_filter,
-                            build_accumulator: OnceLock::new(),
                         }))
                         .build_exec()?;
                     result = result.with_updated_node(new_node);
@@ -2999,8 +2997,11 @@ impl CollectLeftAccumulator {
     ///
     /// # Returns
     /// Ok(()) if the update succeeds, or an error if expression evaluation fails
-    fn update_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        let array = self.expr.evaluate(batch)?.into_array(batch.num_rows())?;
+    fn update_batch(&mut self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<()> {
+        let array = self
+            .expr
+            .evaluate(batch, ctx)?
+            .into_array(batch.num_rows())?;
         self.min.update_batch(std::slice::from_ref(&array))?;
         self.max.update_batch(std::slice::from_ref(&array))?;
         Ok(())
@@ -3239,6 +3240,7 @@ async fn collect_left_input(
     not_in: Option<NotIn>,
     array_map_created_count: Count,
     mode: BuildMode,
+    eval_ctx: EvaluateCtx,
 ) -> Result<CollectedBuild> {
     let schema = left_stream.schema();
     let prepared = mode == BuildMode::Prepared;
@@ -3258,7 +3260,7 @@ async fn collect_left_input(
         max_batch_rows = max_batch_rows.max(batch.num_rows());
         if let Some(accumulators) = &mut state.bounds_accumulators {
             for accumulator in accumulators {
-                accumulator.update_batch(&batch)?;
+                accumulator.update_batch(&batch, &eval_ctx)?;
             }
         }
         let batch_size = state.memory_counter.count_batch(&batch);
@@ -3332,6 +3334,7 @@ async fn collect_left_input(
         not_in,
         &array_map_created_count,
         prepared,
+        &eval_ctx,
     )
 }
 
@@ -3363,6 +3366,7 @@ fn build_in_memory(
     not_in: Option<NotIn>,
     array_map_created_count: &Count,
     prepared: bool,
+    eval_ctx: &EvaluateCtx,
 ) -> Result<CollectedBuild> {
     let is_phj_candidate = is_perfect_hash_join_candidate(on_left, schema)?;
 
@@ -3377,7 +3381,7 @@ fn build_in_memory(
     } else {
         concat_build_batches(schema, batches, input_bytes, &mut reservation, metrics)?
     };
-    let left_values = evaluate_expressions_to_arrays(on_left, &batch)?;
+    let left_values = evaluate_expressions_to_arrays(on_left, &batch, eval_ctx)?;
 
     let join_hash_map = if let Some((min_val, max_val)) = array_map_key_range(
         bounds.as_ref(),
@@ -3792,7 +3796,7 @@ mod tests {
                 .with_runtime(runtime)
                 .with_session_config(config),
         );
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
         assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
         Ok(join
             .metrics()
@@ -3845,7 +3849,7 @@ mod tests {
                 .with_runtime(runtime)
                 .with_session_config(config),
         );
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
         assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
 
         let build_mem_used = join
@@ -3874,10 +3878,11 @@ mod tests {
         };
         assert_eq!(pool.reserved(), expected);
 
-        // The filter is the last holder.
+        // The run state, which holds the published filter, is the last holder.
         drop(join);
         assert_eq!(pool.reserved(), map_bytes + bitmap_bytes);
         drop(filter);
+        drop(task_ctx);
         assert_eq!(pool.reserved(), 0);
         Ok(())
     }
@@ -3923,7 +3928,7 @@ mod tests {
                 .with_runtime(runtime)
                 .with_session_config(config),
         );
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
         assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
         assert_phj_used(&join.metrics().unwrap(), true);
 
@@ -3933,6 +3938,7 @@ mod tests {
             ArrayMap::estimate_memory_size(0, 19_999, 20_000)
         );
         drop(filter);
+        drop(task_ctx);
         assert_eq!(pool.reserved(), 0);
         Ok(())
     }
@@ -3971,17 +3977,23 @@ mod tests {
                 .with_runtime(runtime)
                 .with_session_config(config),
         );
-        let batches = crate::execution_plan::collect(Arc::clone(&join), task_ctx).await?;
+        let batches =
+            crate::execution_plan::collect(Arc::clone(&join), Arc::clone(&task_ctx))
+                .await?;
         assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
-        assert!(format!("{:?}", filter.current()?).contains("routed by"));
+        assert!(
+            format!("{:?}", filter.current(&task_ctx.evaluate_ctx())?)
+                .contains("routed by")
+        );
 
         // Every stream is gone; only the maps and their bitmaps are still held.
         let reserved = pool.reserved();
         assert!(reserved > 0);
-        // The filter is the last holder.
+        // The run state, which holds the published filter, is the last holder.
         drop(join);
         assert_eq!(pool.reserved(), reserved);
         drop(filter);
+        drop(task_ctx);
         assert_eq!(pool.reserved(), 0);
         Ok(())
     }
@@ -4310,7 +4322,6 @@ mod tests {
         )?;
         join.dynamic_filter = Some(HashJoinExecDynamicFilter {
             filter: Arc::clone(&dynamic_filter),
-            build_accumulator: OnceLock::new(),
         });
 
         Ok((join, dynamic_filter))
@@ -4658,6 +4669,7 @@ mod tests {
             None,
             Count::new(),
             BuildMode::Ordinary,
+            EvaluateCtx::for_run(Arc::default()),
         )
         .await?
         .into_legacy_left_data();
@@ -6091,7 +6103,7 @@ mod tests {
             .with_partition_mode(PartitionMode::CollectLeft)
             .with_fetch(Some(fetch))
             .build()?;
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
 
         let num_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(num_rows, fetch);
@@ -6245,7 +6257,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a1", "b1", "c1", "a2", "b2", "c2"]);
 
-        let stream = join.execute(0, task_ctx).unwrap();
+        let stream = join.execute(0, Arc::clone(&task_ctx)).unwrap();
         let batches = common::collect(stream).await.unwrap();
         let metrics = join.metrics().unwrap();
 
@@ -6299,7 +6311,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a1", "b1", "c1", "a2", "b1", "c2"]);
 
-        let stream = join.execute(0, task_ctx).unwrap();
+        let stream = join.execute(0, Arc::clone(&task_ctx)).unwrap();
         let batches = common::collect(stream).await.unwrap();
         let metrics = join.metrics().unwrap();
 
@@ -6349,7 +6361,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a1", "b1", "c1", "a2", "b2", "c2"]);
 
-        let stream = join.execute(0, task_ctx).unwrap();
+        let stream = join.execute(0, Arc::clone(&task_ctx)).unwrap();
         let batches = common::collect(stream).await.unwrap();
         let metrics = join.metrics().unwrap();
 
@@ -6708,7 +6720,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a1", "b1", "c1"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // ignore the order
@@ -6819,7 +6831,7 @@ mod tests {
         let columns_header = columns(&join.schema());
         assert_eq!(columns_header, vec!["a1", "b1", "c1"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -6865,7 +6877,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a2", "b2", "c2"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // RightSemi join output is expected to preserve right input order
@@ -6974,7 +6986,7 @@ mod tests {
             &JoinType::RightSemi,
             NullEquality::NullEqualsNothing,
         )?;
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // RightSemi join output is expected to preserve right input order
@@ -7021,7 +7033,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a1", "b1", "c1"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -7134,7 +7146,7 @@ mod tests {
         let columns_header = columns(&join.schema());
         assert_eq!(columns_header, vec!["a1", "b1", "c1"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -7183,7 +7195,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a2", "b2", "c2"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // RightAnti join output is expected to preserve right input order
@@ -7301,7 +7313,7 @@ mod tests {
         let columns_header = columns(&join.schema());
         assert_eq!(columns_header, vec!["a2", "b2", "c2"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // RightAnti join output is expected to preserve right input order
@@ -7461,7 +7473,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a1", "b1", "c1", "a2", "b2", "c2"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -7726,9 +7738,12 @@ mod tests {
 
         let join_hash_map = JoinHashMapU64::new(hashmap_left, next);
 
-        let left_keys_values = key_column.evaluate(&left)?.into_array(left.num_rows())?;
-        let right_keys_values =
-            key_column.evaluate(&right)?.into_array(right.num_rows())?;
+        let left_keys_values = key_column
+            .evaluate(&left, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(left.num_rows())?;
+        let right_keys_values = key_column
+            .evaluate(&right, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(right.num_rows())?;
         let mut hashes_buffer = vec![0; right.num_rows()];
         create_hashes([&right_keys_values], &random_state, &mut hashes_buffer)?;
 
@@ -7789,9 +7804,12 @@ mod tests {
 
         let join_hash_map = JoinHashMapU32::new(hashmap_left, next);
 
-        let left_keys_values = key_column.evaluate(&left)?.into_array(left.num_rows())?;
-        let right_keys_values =
-            key_column.evaluate(&right)?.into_array(right.num_rows())?;
+        let left_keys_values = key_column
+            .evaluate(&left, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(left.num_rows())?;
+        let right_keys_values = key_column
+            .evaluate(&right, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(right.num_rows())?;
         let mut hashes_buffer = vec![0; right.num_rows()];
         create_hashes([&right_keys_values], &random_state, &mut hashes_buffer)?;
 
@@ -7851,7 +7869,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a", "b", "c", "a", "b", "c"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -7931,7 +7949,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a", "b", "c", "a", "b", "c"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -7986,7 +8004,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a", "b", "c", "a", "b", "c"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -8044,7 +8062,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a", "b", "c", "a", "b", "c"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -8101,7 +8119,7 @@ mod tests {
         let columns = columns(&join.schema());
         assert_eq!(columns, vec!["a", "b", "c", "a", "b", "c"]);
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         let expected = [
@@ -8308,7 +8326,7 @@ mod tests {
         )?;
 
         let task_ctx = Arc::new(TaskContext::default());
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -8369,7 +8387,7 @@ mod tests {
             .unwrap();
             let task_ctx = Arc::new(TaskContext::default());
 
-            let stream = join.execute(0, task_ctx).unwrap();
+            let stream = join.execute(0, Arc::clone(&task_ctx)).unwrap();
 
             // Expect that an error is returned
             let result_string = common::collect(stream).await.unwrap_err().to_string();
@@ -8546,7 +8564,7 @@ mod tests {
                 )
                 .unwrap();
 
-                let stream = join.execute(0, task_ctx).unwrap();
+                let stream = join.execute(0, Arc::clone(&task_ctx)).unwrap();
                 let batches = common::collect(stream).await.unwrap();
 
                 // For inner/right join expected batch count equals dev_ceil result,
@@ -8636,7 +8654,7 @@ mod tests {
                 NullEquality::NullEqualsNothing,
             )?;
 
-            let stream = join.execute(0, task_ctx)?;
+            let stream = join.execute(0, Arc::clone(&task_ctx))?;
             let err = common::collect(stream).await.unwrap_err();
 
             // Asserting that operator-level reservation attempting to overallocate
@@ -8701,7 +8719,7 @@ mod tests {
             NullEquality::NullEqualsNothing,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
         let num_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(num_rows, 2);
@@ -8773,7 +8791,7 @@ mod tests {
                 false,
             )?;
 
-            let stream = join.execute(1, task_ctx)?;
+            let stream = join.execute(1, Arc::clone(&task_ctx))?;
             let err = common::collect(stream).await.unwrap_err();
 
             // Asserting that stream-level reservation attempting to overallocate
@@ -9039,7 +9057,7 @@ mod tests {
                     .with_runtime(runtime),
             );
 
-            let result = common::collect(join.execute(0, task_ctx)?).await;
+            let result = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await;
             if fits {
                 result?;
             } else {
@@ -9127,7 +9145,7 @@ mod tests {
                     .with_runtime(runtime),
             );
 
-            let result = common::collect(join.execute(0, task_ctx)?).await;
+            let result = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await;
             if fits {
                 result?;
             } else {
@@ -9222,7 +9240,7 @@ mod tests {
                     .with_runtime(runtime),
             );
 
-            let result = common::collect(join.execute(0, task_ctx)?).await;
+            let result = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await;
             if fits {
                 assert_eq!(result?.iter().map(|b| b.num_rows()).sum::<usize>(), 16);
             } else {
@@ -9394,12 +9412,14 @@ mod tests {
             hash_join_with_dynamic_filter(left, right, on, JoinType::Inner)?;
 
         // Execute the join
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let _batches = common::collect(stream).await?;
 
         // After the join completes, the dynamic filter should be marked as complete
         // wait_complete() should return immediately
-        dynamic_filter.wait_complete().await;
+        dynamic_filter
+            .wait_complete(&task_ctx.evaluate_ctx())
+            .await?;
 
         Ok(())
     }
@@ -9425,12 +9445,14 @@ mod tests {
             hash_join_with_dynamic_filter(left, right, on, JoinType::Inner)?;
 
         // Execute the join
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let _batches = common::collect(stream).await?;
 
         // Even with empty build side, the dynamic filter should be marked as complete
         // wait_complete() should return immediately
-        dynamic_filter.wait_complete().await;
+        dynamic_filter
+            .wait_complete(&task_ctx.evaluate_ctx())
+            .await?;
 
         Ok(())
     }
@@ -9599,11 +9621,13 @@ mod tests {
         let (join, dynamic_filter) =
             hash_join_with_dynamic_filter(left, right, on, JoinType::Inner)?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
         assert!(batches.is_empty());
 
-        dynamic_filter.wait_complete().await;
+        dynamic_filter
+            .wait_complete(&task_ctx.evaluate_ctx())
+            .await?;
 
         Ok(())
     }
@@ -9892,7 +9916,7 @@ mod tests {
             true, // null_aware = true
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Expected: empty result (probe side has NULL, so no rows should be output)
@@ -10267,7 +10291,7 @@ mod tests {
             true, // null_aware = true
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Expected: only c1=4 (not c1=1 which matches, not c1=NULL)
@@ -10319,7 +10343,7 @@ mod tests {
             true, // null_aware = true
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Expected: c1=4 and c1=5 (they don't match anything in right)
@@ -10372,7 +10396,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -10420,7 +10444,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Expected: only c2=4 (not c2=1 which matches, not c2=NULL)
@@ -10471,7 +10495,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Expected: c2=4 and c2=5 (they don't match anything in left)
@@ -10521,7 +10545,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -10589,7 +10613,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -10677,17 +10701,20 @@ mod tests {
         )?;
         join.dynamic_filter = Some(HashJoinExecDynamicFilter {
             filter: Arc::clone(&dynamic_filter),
-            build_accumulator: OnceLock::new(),
         });
 
         // (1) Building the hash table must not fail on the dictionary key.
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // (2) The build-side logical NULL must widen the pushed filter with
         // `IS NULL`, because the join is NullEqualsNull.
-        dynamic_filter.wait_complete().await;
-        let filter = dynamic_filter.current()?.to_string();
+        dynamic_filter
+            .wait_complete(&task_ctx.evaluate_ctx())
+            .await?;
+        let filter = dynamic_filter
+            .current(&task_ctx.evaluate_ctx())?
+            .to_string();
         assert!(
             filter.contains("c2@0 IS NULL OR"),
             "expected an IS NULL disjunct in the pushed filter, got: {filter}"
@@ -10787,13 +10814,17 @@ mod tests {
         )?;
         join.dynamic_filter = Some(HashJoinExecDynamicFilter {
             filter: Arc::clone(&dynamic_filter),
-            build_accumulator: OnceLock::new(),
         });
 
-        let batches = crate::execution_plan::collect(Arc::new(join), task_ctx).await?;
+        let batches =
+            crate::execution_plan::collect(Arc::new(join), Arc::clone(&task_ctx)).await?;
 
-        dynamic_filter.wait_complete().await;
-        let filter = dynamic_filter.current()?.to_string();
+        dynamic_filter
+            .wait_complete(&task_ctx.evaluate_ctx())
+            .await?;
+        let filter = dynamic_filter
+            .current(&task_ctx.evaluate_ctx())?
+            .to_string();
         // The aggregated build-side NULL must widen the whole merged filter once,
         // at the top: `c2 IS NULL OR <membership over every partition>`.
         assert!(
@@ -10866,7 +10897,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Expected: only c2=4 (not c2=1 which matches, not logically NULL c2)
@@ -11136,7 +11167,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -11199,7 +11230,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -11264,7 +11295,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         allow_duplicates! {
@@ -11345,7 +11376,7 @@ mod tests {
             true,
         )?;
 
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
         let marks = batches
             .iter()
             .flat_map(|batch| batch.column(batch.num_columns() - 1).as_boolean().iter())
@@ -11398,7 +11429,7 @@ mod tests {
             PartitionMode::CollectLeft,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // `(NULL, 1)` and `(NULL, 2)` have non-empty correlated scopes, so
@@ -11463,7 +11494,7 @@ mod tests {
             PartitionMode::CollectLeft,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // `(1, 1)` is unmatched and its scope contains a NULL value (UNKNOWN);
@@ -11525,7 +11556,7 @@ mod tests {
             PartitionMode::CollectLeft,
         )?;
         let task_ctx = fallback_context(memory_limit);
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
         let rows = batches.iter().map(|b| b.num_rows()).sum();
         let build_mem_used = join
             .metrics()
@@ -11671,7 +11702,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Only the rows with an empty subquery result are TRUE.
@@ -11708,7 +11739,7 @@ mod tests {
             true,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // `(1, 10)` and `(4, 40)` match (true); `(2, 20)` and `(NULL, 30)`
@@ -11958,7 +11989,8 @@ mod tests {
         let right_anti = swap_for_separate_execution(&left_anti)?;
         let batches =
             common::collect(left_anti.execute(0, Arc::clone(&task_ctx))?).await?;
-        let swapped = common::collect(right_anti.execute(0, task_ctx)?).await?;
+        let swapped =
+            common::collect(right_anti.execute(0, Arc::clone(&task_ctx))?).await?;
         assert_eq!(
             batches_to_sort_string(&batches),
             batches_to_sort_string(&swapped)
@@ -12022,7 +12054,7 @@ mod tests {
             .with_null_aware(true)
             .with_null_aware_value_keys(2)
             .build()?;
-        let batches = common::collect(join.execute(0, task_ctx)?).await?;
+        let batches = common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
         allow_duplicates! {
             assert_snapshot!(batches_to_sort_string(&batches), @r"
             +---+---+
@@ -12105,7 +12137,8 @@ mod tests {
                 join_type,
                 PartitionMode::CollectLeft,
             )?;
-            let batches = common::collect(join.execute(0, task_ctx)?).await?;
+            let batches =
+                common::collect(join.execute(0, Arc::clone(&task_ctx))?).await?;
             results.push(batches_to_sort_string(&batches));
         }
 
@@ -12196,7 +12229,7 @@ mod tests {
             PartitionMode::CollectLeft,
         )?;
 
-        let stream = join.execute(0, task_ctx)?;
+        let stream = join.execute(0, Arc::clone(&task_ctx))?;
         let batches = common::collect(stream).await?;
 
         // Scope (0, 1) holds 1 and 2: `1` matches and is dropped, `3` is kept,
@@ -12253,10 +12286,10 @@ mod tests {
         )?;
         assert!(join.dynamic_expressions_produced().is_empty());
 
-        let df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("b1", 1)) as _],
-            lit(true),
-        ));
+        let df =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![
+                Arc::new(Column::new("b1", 1)) as _,
+            ]));
         let join = join.set_dynamic_filter(Arc::clone(&df))?;
 
         let produced = join.dynamic_expressions_produced();
@@ -12545,10 +12578,10 @@ mod tests {
         )?;
 
         // Column index 99 is out of bounds for the right (probe) side schema.
-        let df = Arc::new(DynamicFilterPhysicalExpr::new(
-            vec![Arc::new(Column::new("bad", 99)) as _],
-            lit(true),
-        ));
+        let df =
+            Arc::new(DynamicFilterPhysicalExpr::new(vec![
+                Arc::new(Column::new("bad", 99)) as _,
+            ]));
         assert!(join.set_dynamic_filter(df).is_err());
         Ok(())
     }

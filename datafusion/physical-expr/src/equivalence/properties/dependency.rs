@@ -369,6 +369,7 @@ pub fn generate_dependency_orderings(
 
 #[cfg(test)]
 mod tests {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::ops::Not;
 
     use super::*;
@@ -1639,8 +1640,12 @@ mod tests {
         fn nullable(&self, input_schema: &Schema) -> Result<bool> {
             self.child.nullable(input_schema)
         }
-        fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
-            self.child.evaluate(batch)
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+            ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
+            self.child.evaluate(batch, ctx)
         }
         fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
             vec![&self.child]

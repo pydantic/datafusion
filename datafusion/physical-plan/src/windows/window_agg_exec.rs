@@ -4,6 +4,7 @@
 
 //! Stream and channel implementations for window function expressions.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 #[cfg(feature = "proto")]
@@ -294,6 +295,7 @@ impl ExecutionPlan for WindowAggExec {
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         let batch_size = context.session_config().batch_size();
+        let eval_ctx = context.evaluate_ctx();
         let input = self.input.execute(partition, context)?;
         let stream = WindowAggStream::new(
             Arc::clone(&self.schema),
@@ -303,6 +305,7 @@ impl ExecutionPlan for WindowAggExec {
             self.partition_by_sort_keys()?,
             self.ordered_partition_by_indices.clone(),
             batch_size,
+            eval_ctx,
         )?
         .into_stream();
         Ok(stream)
@@ -488,9 +491,11 @@ pub struct WindowAggStream {
     /// Maximum number of rows in an output batch, and in one call that
     /// evaluates several partitions
     batch_size: usize,
+    eval_ctx: EvaluateCtx,
 }
 
 impl WindowAggStream {
+    #[expect(clippy::too_many_arguments)]
     /// Create a new WindowAggStream
     pub fn new(
         schema: SchemaRef,
@@ -500,6 +505,7 @@ impl WindowAggStream {
         partition_by_sort_keys: Vec<PhysicalSortExpr>,
         ordered_partition_by_indices: Vec<usize>,
         batch_size: usize,
+        eval_ctx: EvaluateCtx,
     ) -> Result<Self> {
         // In WindowAggExec all partition by columns should be ordered.
         assert_eq_or_internal_err!(
@@ -516,6 +522,7 @@ impl WindowAggStream {
             partition_by_sort_keys,
             ordered_partition_by_indices,
             batch_size,
+            eval_ctx,
         })
     }
 
@@ -531,7 +538,10 @@ impl WindowAggStream {
         let partition_by_sort_keys = self
             .ordered_partition_by_indices
             .iter()
-            .map(|idx| self.partition_by_sort_keys[*idx].evaluate_to_sort_column(&batch))
+            .map(|idx| {
+                self.partition_by_sort_keys[*idx]
+                    .evaluate_to_sort_column(&batch, &self.eval_ctx)
+            })
             .collect::<Result<Vec<_>>>()?;
         let partition_points =
             evaluate_partition_ranges(batch.num_rows(), &partition_by_sort_keys)?;
@@ -540,6 +550,7 @@ impl WindowAggStream {
             &batch,
             &partition_points,
             self.batch_size,
+            &self.eval_ctx,
         )?;
 
         // combine with the original cols

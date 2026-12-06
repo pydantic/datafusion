@@ -4,6 +4,7 @@
 
 //! Common utilities for aggregate tables with input clustered by group keys.
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -128,6 +129,8 @@ pub(in crate::aggregates) struct ClusteredAggregateTable<AggrMode> {
     /// Group keys, completion state, and accumulator states.
     pub(super) buffer: ClusteredAggregateTableBuffer,
 
+    pub(super) eval_ctx: EvaluateCtx,
+
     _mode: PhantomData<AggrMode>,
 }
 
@@ -220,8 +223,17 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
                 group_indices: vec![],
                 accumulators,
             },
+            eval_ctx: EvaluateCtx::planning().clone(),
             _mode: PhantomData,
         })
+    }
+
+    pub(in crate::aggregates) fn with_evaluate_ctx(
+        mut self,
+        eval_ctx: EvaluateCtx,
+    ) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     /// Evaluates all group by keys and accumulator args.
@@ -234,7 +246,7 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
     ) -> Result<EvaluatedAggregateBatch> {
         let grouping_set_args =
             self.group_by_metrics.time_group_key_preparation(|| {
-                evaluate_group_by(&self.buffer.group_by, batch)
+                evaluate_group_by(&self.buffer.group_by, batch, &self.eval_ctx)
             })?;
 
         let accumulator_args = self.group_by_metrics.time_aggregate_arguments(|| {
@@ -244,7 +256,7 @@ impl<AggrMode> ClusteredAggregateTable<AggrMode> {
                 .enumerate()
                 .map(|(idx, acc)| {
                     self.aggregate_argument_metrics
-                        .time(idx, || acc.evaluate_compacted_args(batch))
+                        .time(idx, || acc.evaluate_compacted_args(batch, &self.eval_ctx))
                 })
                 .collect::<Result<Vec<_>>>()
         })?;

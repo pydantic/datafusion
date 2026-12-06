@@ -10,6 +10,7 @@ use arrow::datatypes::{FieldRef, SchemaRef};
 use datafusion_common::{Result, internal_datafusion_err, pruning::PrunableStatistics};
 use datafusion_datasource::PartitionedFile;
 use datafusion_physical_expr::DynamicFilterTracking;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use datafusion_physical_plan::metrics::Count;
 use log::debug;
@@ -34,6 +35,7 @@ pub struct FilePruner {
     file_schema: SchemaRef,
     file_stats_pruning: PrunableStatistics,
     predicate_creation_errors: Count,
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl FilePruner {
@@ -48,13 +50,15 @@ impl FilePruner {
         _partition_fields: Vec<FieldRef>,
         partitioned_file: PartitionedFile,
         predicate_creation_errors: Count,
+        ctx: &EvaluateCtx,
     ) -> Result<Self> {
         Self::try_new(
             predicate,
             logical_file_schema,
             &partitioned_file,
             predicate_creation_errors,
-        )
+            ctx,
+        )?
         .ok_or_else(|| {
             internal_datafusion_err!(
                 "FilePruner::new called on a file without statistics: {:?}",
@@ -72,34 +76,40 @@ impl FilePruner {
     /// everything such a pruner could. A predicate carrying a dynamic filter is
     /// always accepted (given a statistics struct), since it may prune via
     /// partition-value folding even without column statistics.
+    ///
+    /// `ctx` selects the run whose dynamic filter values the pruner watches.
     pub fn try_new(
         predicate: Arc<dyn PhysicalExpr>,
         file_schema: &SchemaRef,
         partitioned_file: &PartitionedFile,
         predicate_creation_errors: Count,
-    ) -> Option<Self> {
+        ctx: &EvaluateCtx,
+    ) -> Result<Option<Self>> {
         // A pruning predicate is evaluated against a statistics struct, so one
         // must exist (its columns may all be `Absent`).
-        let file_stats = partitioned_file.statistics.as_ref()?;
-        let tracking = DynamicFilterTracking::classify(&predicate);
+        let Some(file_stats) = partitioned_file.statistics.as_ref() else {
+            return Ok(None);
+        };
+        let tracking = DynamicFilterTracking::classify(&predicate, ctx)?;
         // Only build a pruner when it could prune something planning didn't
         // already: the file has real column statistics, or the predicate carries
         // a dynamic filter (whose value, or folded partition columns, can prune
         // even without column statistics). For a purely static predicate with no
         // usable stats there is nothing to gain.
         if !partitioned_file.has_statistics() && !tracking.contains_dynamic_filter() {
-            return None;
+            return Ok(None);
         }
         let file_stats_pruning =
             PrunableStatistics::new(vec![file_stats.clone()], Arc::clone(file_schema));
-        Some(Self {
+        Ok(Some(Self {
             predicate,
             tracking,
             checked_once: false,
             file_schema: Arc::clone(file_schema),
             file_stats_pruning,
             predicate_creation_errors,
-        })
+            evaluate_ctx: ctx.clone(),
+        }))
     }
 
     /// Returns `true` if this pruner watches a dynamic filter that can still
@@ -134,6 +144,7 @@ impl FilePruner {
             Arc::clone(&self.predicate),
             &self.file_schema,
             &self.predicate_creation_errors,
+            &self.evaluate_ctx,
         );
         let Some(pruning_predicate) = pruning_predicate else {
             return Ok(false);

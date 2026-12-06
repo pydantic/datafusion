@@ -56,3 +56,25 @@ impl ExpectedPruning {
         }
     }
 }
+
+/// One run shared by the tests of this crate. Dynamic filters are keyed by a
+/// unique id, so tests that share the run do not see each other's values.
+pub(crate) fn test_ctx() -> datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx {
+    use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
+    use std::sync::{Arc, LazyLock};
+    static CTX: LazyLock<EvaluateCtx> =
+        LazyLock::new(|| EvaluateCtx::for_run(Arc::new(RunState::new())));
+    CTX.clone()
+}
+
+/// A dynamic filter over `children` whose value in [`test_ctx`] is `expr`.
+pub(crate) fn test_dynamic_filter(
+    children: Vec<std::sync::Arc<dyn datafusion_physical_expr::PhysicalExpr>>,
+    expr: std::sync::Arc<dyn datafusion_physical_expr::PhysicalExpr>,
+) -> std::sync::Arc<datafusion_physical_expr::expressions::DynamicFilterPhysicalExpr> {
+    let filter = std::sync::Arc::new(
+        datafusion_physical_expr::expressions::DynamicFilterPhysicalExpr::new(children),
+    );
+    filter.update(&test_ctx(), expr).unwrap();
+    filter
+}

@@ -30,6 +30,7 @@
 //! 3. `SELECT id FROM t WHERE get_field(s, 'id') = 42`
 //!     - narrow projection; pushdown should avoid reading s.large_string
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -197,9 +198,14 @@ fn scan(
 
     let mut filter_applied = false;
     let builder = if pushdown {
-        if let Some(row_filter) =
-            build_row_filter(predicate, file_schema, &metadata, false, &file_metrics)?
-        {
+        if let Some(row_filter) = build_row_filter(
+            predicate,
+            file_schema,
+            &metadata,
+            false,
+            &file_metrics,
+            &EvaluateCtx::for_run(Arc::default()),
+        )? {
             filter_applied = true;
             builder.with_row_filter(row_filter)
         } else {
@@ -236,7 +242,9 @@ fn count_matches(
     expr: &Arc<dyn datafusion_physical_expr::PhysicalExpr>,
     batch: &RecordBatch,
 ) -> datafusion_common::Result<usize> {
-    let values = expr.evaluate(batch)?.into_array(batch.num_rows())?;
+    let values = expr
+        .evaluate(batch, &EvaluateCtx::for_run(Arc::default()))?
+        .into_array(batch.num_rows())?;
     let bools = values
         .as_any()
         .downcast_ref::<BooleanArray>()

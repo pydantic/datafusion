@@ -4,6 +4,7 @@
 
 //! Hash computation and hash table lookup expressions for dynamic filtering
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::{fmt::Display, hash::Hash, ops::Range, sync::Arc};
 
 use arrow::{
@@ -166,11 +167,11 @@ impl PhysicalExpr for HashExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         let num_rows = batch.num_rows();
 
         // Evaluate columns
-        let keys_values = evaluate_columns(&self.on_columns, batch)?;
+        let keys_values = evaluate_columns(&self.on_columns, batch, ctx)?;
 
         // Compute hashes
         let mut hashes_buffer = vec![0; num_rows];
@@ -616,9 +617,9 @@ impl PhysicalExpr for HashTableLookupExpr {
         Ok(false)
     }
 
-    fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue> {
         // Evaluate columns
-        let join_keys = evaluate_columns(&self.on_columns, batch)?;
+        let join_keys = evaluate_columns(&self.on_columns, batch, ctx)?;
 
         match &self.lookup {
             Lookup::Single(map) => {
@@ -697,11 +698,12 @@ impl PhysicalExpr for HashTableLookupExpr {
 fn evaluate_columns(
     columns: &[PhysicalExprRef],
     batch: &RecordBatch,
+    ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     let num_rows = batch.num_rows();
     columns
         .iter()
-        .map(|c| c.evaluate(batch)?.into_array(num_rows))
+        .map(|c| c.evaluate(batch, ctx)?.into_array(num_rows))
         .collect()
 }
 
@@ -1181,7 +1183,9 @@ mod tests {
             true,
         )]));
         let batch = RecordBatch::try_new(schema, vec![Arc::clone(probe)])?;
-        let matched = expr.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let matched = expr
+            .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))?
+            .into_array(batch.num_rows())?;
         Ok(matched.as_boolean().clone())
     }
 

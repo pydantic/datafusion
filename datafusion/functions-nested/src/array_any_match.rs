@@ -176,6 +176,7 @@ impl HigherOrderUDFImpl for ArrayAnyMatch {
 
 #[cfg(test)]
 mod tests {
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::{collections::HashMap, sync::Arc};
 
     use arrow::{
@@ -234,10 +235,13 @@ mod tests {
             &ExecutionProps::new(),
             &PhysicalPlanningContext::default(),
         )?
-        .evaluate(&RecordBatch::try_new(
-            Arc::clone(schema.inner()),
-            vec![Arc::new(list.clone())],
-        )?)?
+        .evaluate(
+            &RecordBatch::try_new(
+                Arc::clone(schema.inner()),
+                vec![Arc::new(list.clone())],
+            )?,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?
         .into_array(list.len())
     }
 
@@ -268,10 +272,13 @@ mod tests {
             &ExecutionProps::new(),
             &PhysicalPlanningContext::default(),
         )?
-        .evaluate(&RecordBatch::try_new(
-            Arc::clone(schema.inner()),
-            vec![Arc::new(list.clone())],
-        )?)?
+        .evaluate(
+            &RecordBatch::try_new(
+                Arc::clone(schema.inner()),
+                vec![Arc::new(list.clone())],
+            )?,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?
         .into_array(list.len())
     }
 
@@ -520,10 +527,10 @@ mod tests {
             &ExecutionProps::new(),
             &PhysicalPlanningContext::default(),
         )?
-        .evaluate(&RecordBatch::try_new(
-            Arc::clone(schema.inner()),
-            vec![Arc::new(list)],
-        )?)?
+        .evaluate(
+            &RecordBatch::try_new(Arc::clone(schema.inner()), vec![Arc::new(list)])?,
+            &EvaluateCtx::for_run(Arc::default()),
+        )?
         .into_array(2)
     }
 

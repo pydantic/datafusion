@@ -276,6 +276,7 @@ fn bench_merge_tied_keys_slow_producers(c: &mut Criterion) {
                             let pool: Arc<dyn MemoryPool> =
                                 Arc::new(UnboundedMemoryPool::default());
                             let merged = StreamingMergeBuilder::new()
+            .with_evaluate_ctx(datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx::for_run(Arc::default()))
                                 .with_streams(streams)
                                 .with_schema(Arc::clone(&schema))
                                 .with_expressions(&sort_order)

@@ -88,6 +88,7 @@ impl AggregateHashTable<PartialMarker> {
                 batch_group_indices: Default::default(),
                 accumulators,
             }),
+            eval_ctx: self.eval_ctx.clone(),
             _mode: PhantomData,
         })
     }
@@ -118,9 +119,10 @@ impl AggregateHashTable<PartialSkipMarker> {
         batch: &RecordBatch,
     ) -> Result<RecordBatch> {
         let state = self.state.building_mut();
-        let grouping_set_args = self
-            .group_by_metrics
-            .time_group_key_preparation(|| evaluate_group_by(&state.group_by, batch))?;
+        let grouping_set_args =
+            self.group_by_metrics.time_group_key_preparation(|| {
+                evaluate_group_by(&state.group_by, batch, &self.eval_ctx)
+            })?;
 
         assert_eq_or_internal_err!(
             grouping_set_args.len(),
@@ -133,7 +135,7 @@ impl AggregateHashTable<PartialSkipMarker> {
         for (idx, acc) in state.accumulators.iter_mut().enumerate() {
             let values = self.group_by_metrics.time_aggregate_arguments(|| {
                 self.aggregate_argument_metrics
-                    .time(idx, || acc.evaluate_row_aligned_args(batch))
+                    .time(idx, || acc.evaluate_row_aligned_args(batch, &self.eval_ctx))
             })?;
 
             output.extend(accumulator_metrics.time(

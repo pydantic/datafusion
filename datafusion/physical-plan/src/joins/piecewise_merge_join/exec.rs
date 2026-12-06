@@ -21,6 +21,7 @@ use datafusion_physical_expr::{
     Distribution, LexOrdering, OrderingRequirements, PhysicalExpr, PhysicalExprRef,
     PhysicalSortExpr,
 };
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::fmt_sql;
 use futures::{StreamExt, TryStreamExt};
 use std::fmt::Formatter;
@@ -511,6 +512,7 @@ impl PiecewiseMergeJoinExec {
                 metrics.clone(),
                 reservation,
                 streamed_partitions,
+                context.evaluate_ctx(),
             ))
         })?;
 
@@ -726,6 +728,7 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                     reservation,
                     Arc::clone(context.memory_pool()),
                     descending,
+                    context.evaluate_ctx(),
                 ))
             })?;
 
@@ -740,6 +743,7 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                 extreme_fut,
                 metrics,
                 batch_size,
+                context.evaluate_ctx(),
             )));
         }
 
@@ -763,6 +767,7 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                     self.sort_options,
                     metrics,
                     batch_size,
+                    context.evaluate_ctx(),
                 )))
             }
             JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
@@ -785,6 +790,7 @@ impl ExecutionPlan for PiecewiseMergeJoinExec {
                     self.sort_options,
                     metrics,
                     batch_size,
+                    context.evaluate_ctx(),
                 )))
             }
             JoinType::RightSemi | JoinType::RightAnti | JoinType::RightMark => {
@@ -983,6 +989,7 @@ async fn build_buffered_data(
     metrics: BuildProbeJoinMetrics,
     reservation: MemoryReservation,
     remaining_partitions: usize,
+    eval_ctx: EvaluateCtx,
 ) -> Result<BufferedSideData> {
     let schema = buffered.schema();
 
@@ -1005,7 +1012,7 @@ async fn build_buffered_data(
 
     // Evaluate physical expression on the buffered side.
     let buffered_values = on_buffered
-        .evaluate(&single_batch)?
+        .evaluate(&single_batch, &eval_ctx)?
         .into_array(single_batch.num_rows())?;
 
     // We add the single batch size + the memory of the join keys
@@ -1114,6 +1121,7 @@ async fn partition_extreme(
     metrics: BuildProbeJoinMetrics,
     reservation: MemoryReservation,
     descending: bool,
+    eval_ctx: EvaluateCtx,
 ) -> Result<Option<ArrayRef>> {
     let mut extreme: Option<ArrayRef> = None;
 
@@ -1121,7 +1129,9 @@ async fn partition_extreme(
         metrics.build_input_batches.add(1);
         metrics.build_input_rows.add(batch.num_rows());
 
-        let keys = on_buffered.evaluate(&batch)?.into_array(batch.num_rows())?;
+        let keys = on_buffered
+            .evaluate(&batch, &eval_ctx)?
+            .into_array(batch.num_rows())?;
 
         // Reduced and dropped within this iteration, but as wide as the batch, and every
         // partition folds one of these at once. Resized rather than grown, so what the pool
@@ -1135,6 +1145,7 @@ async fn partition_extreme(
     Ok(extreme)
 }
 
+#[expect(clippy::too_many_arguments)]
 /// Folds every buffered partition down to one extreme key. `O(B)` time, and the only state it
 /// retains is that one key -- no buffered batch is concatenated or held. The transient cost is
 /// one key array per folding partition, which each task accounts against the pool for as long
@@ -1151,6 +1162,7 @@ async fn build_buffered_extreme(
     reservation: MemoryReservation,
     memory_pool: Arc<dyn MemoryPool>,
     descending: bool,
+    eval_ctx: EvaluateCtx,
 ) -> Result<BufferedExtreme> {
     let tasks: Vec<_> = buffered_streams
         .into_iter()
@@ -1158,6 +1170,7 @@ async fn build_buffered_extreme(
         .map(|(partition, stream)| {
             let on_buffered = Arc::clone(&on_buffered);
             let metrics = metrics.clone();
+            let eval_ctx = eval_ctx.clone();
             // One reservation per task rather than a shared one: `MemoryReservation` is not
             // shareable, and each task's transient is freed as soon as it finishes.
             let reservation = MemoryConsumer::new(format!(
@@ -1170,6 +1183,7 @@ async fn build_buffered_extreme(
                 metrics,
                 reservation,
                 descending,
+                eval_ctx,
             ))
         })
         .collect();
@@ -1195,7 +1209,7 @@ async fn build_buffered_extreme(
         Some(extreme) => extreme,
         None => {
             let empty = RecordBatch::new_empty(buffered_schema);
-            let keys = on_buffered.evaluate(&empty)?.into_array(0)?;
+            let keys = on_buffered.evaluate(&empty, &eval_ctx)?.into_array(0)?;
             extreme_key(&keys, descending)?
         }
     };

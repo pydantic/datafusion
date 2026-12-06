@@ -6,6 +6,7 @@ use arrow::array::{RecordBatch, builder::Int32Builder};
 use arrow::datatypes::{DataType, Field, Schema};
 use criterion::{Criterion, criterion_group, criterion_main};
 use datafusion_physical_expr::expressions::{Column, IsNotNullExpr, IsNullExpr};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use std::hint::black_box;
 use std::sync::Arc;
@@ -39,32 +40,62 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     c.bench_function("is_null: column is all nulls", |b| {
         let expr = is_null("c1", 0);
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("is_null: column is never null", |b| {
         let expr = is_null("c2", 1);
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("is_null: column is mix of values and nulls", |b| {
         let expr = is_null("c3", 2);
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("is_not_null: column is all nulls", |b| {
         let expr = is_not_null("c1", 0);
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("is_not_null: column is never null", |b| {
         let expr = is_not_null("c2", 1);
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("is_not_null: column is mix of values and nulls", |b| {
         let expr = is_not_null("c3", 2);
-        b.iter(|| black_box(expr.evaluate(black_box(&batch)).unwrap()))
+        b.iter(|| {
+            black_box(
+                expr.evaluate(black_box(&batch), &EvaluateCtx::for_run(Arc::default()))
+                    .unwrap(),
+            )
+        })
     });
 }
 

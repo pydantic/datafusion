@@ -18,6 +18,7 @@
 //! [`DecoderProjection::try_new`] and hands it to the push-decoder stream,
 //! which calls [`map`](DecoderProjection::map) on every decoded batch.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::sync::Arc;
 
 use arrow::array::{RecordBatch, RecordBatchOptions};
@@ -50,6 +51,8 @@ pub(crate) struct DecoderProjection {
     /// in metadata / nullability and [`map`](Self::map) must rebuild the batch
     /// with `output_schema`.
     replace_schema: bool,
+    /// The context of the run, which evaluates the projection.
+    eval_ctx: EvaluateCtx,
 }
 
 impl DecoderProjection {
@@ -71,6 +74,7 @@ impl DecoderProjection {
         parquet_schema: &SchemaDescriptor,
         output_schema: &SchemaRef,
         virtual_state: Option<&VirtualColumnsState>,
+        eval_ctx: EvaluateCtx,
     ) -> Result<Self> {
         // Virtual columns are produced by the reader separately from the
         // projection mask, so strip them from the expressions we feed into
@@ -117,6 +121,7 @@ impl DecoderProjection {
             projector,
             output_schema: Arc::clone(output_schema),
             replace_schema,
+            eval_ctx,
         })
     }
 
@@ -133,7 +138,7 @@ impl DecoderProjection {
     /// the data has no nulls; some logical schemas carry field-level metadata
     /// the file schema does not).
     pub(crate) fn map(&self, batch: &RecordBatch) -> Result<RecordBatch> {
-        let projected = self.projector.project_batch(batch)?;
+        let projected = self.projector.project_batch(batch, &self.eval_ctx)?;
         if !self.replace_schema {
             return Ok(projected);
         }

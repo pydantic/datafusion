@@ -20,6 +20,7 @@ use arrow::util::pretty::print_batches;
 use datafusion_common::Result;
 use datafusion_execution::{TaskContext, async_try_stream};
 use datafusion_physical_expr::PhysicalExpr;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::metrics::RecordOutput;
 use datafusion_physical_expr_common::utils::evaluate_expressions_to_arrays;
 use futures::StreamExt;
@@ -43,6 +44,7 @@ pub struct GroupedTopKAggregateStream {
     null_group_seen: bool,
     /// Maximum number of rows emitted in a single output batch.
     batch_size: usize,
+    eval_ctx: EvaluateCtx,
 }
 
 impl GroupedTopKAggregateStream {
@@ -97,6 +99,7 @@ impl GroupedTopKAggregateStream {
             priority_map,
             null_group_seen: false,
             batch_size,
+            eval_ctx: context.evaluate_ctx(),
         })
     }
 }
@@ -194,7 +197,7 @@ impl GroupedTopKAggregateStream {
                 self.row_count += batch.num_rows();
                 let group_by_values =
                     self.group_by_metrics.time_group_key_preparation(|| {
-                        evaluate_group_by(&self.group_by, &batch)
+                        evaluate_group_by(&self.group_by, &batch, &self.eval_ctx)
                     })?;
                 assert_eq!(group_by_values.len(), 1, "Exactly 1 group value required");
                 assert_eq!(
@@ -213,7 +216,11 @@ impl GroupedTopKAggregateStream {
                                 .enumerate()
                                 .map(|(idx, expr)| {
                                     self.aggregate_argument_metrics.time(idx, || {
-                                        evaluate_expressions_to_arrays(expr, &batch)
+                                        evaluate_expressions_to_arrays(
+                                            expr,
+                                            &batch,
+                                            &self.eval_ctx,
+                                        )
                                     })
                                 })
                                 .collect::<Result<Vec<_>>>()

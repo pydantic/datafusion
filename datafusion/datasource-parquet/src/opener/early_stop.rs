@@ -123,9 +123,7 @@ mod tests {
     };
     use datafusion_datasource::PartitionedFile;
     use datafusion_physical_expr::PhysicalExpr;
-    use datafusion_physical_expr::expressions::{
-        BinaryExpr, Column, DynamicFilterPhysicalExpr, Literal,
-    };
+    use datafusion_physical_expr::expressions::{BinaryExpr, Column, Literal};
     use datafusion_physical_plan::metrics::Count;
     use futures::stream;
 
@@ -183,12 +181,19 @@ mod tests {
             datafusion_expr::Operator::Gt,
             Arc::new(Literal::new(ScalarValue::Int32(Some(100)))),
         ));
-        let dynamic: Arc<dyn PhysicalExpr> = Arc::new(DynamicFilterPhysicalExpr::new(
+        let dynamic: Arc<dyn PhysicalExpr> = crate::test_util::test_dynamic_filter(
             expr.children().into_iter().map(Arc::clone).collect(),
             expr,
-        ));
-        FilePruner::try_new(dynamic, schema, &file_with_stats(), Count::new())
-            .expect("file has statistics, so a pruner can be built")
+        );
+        FilePruner::try_new(
+            dynamic,
+            schema,
+            &file_with_stats(),
+            Count::new(),
+            &crate::test_util::test_ctx(),
+        )
+        .unwrap()
+        .expect("file has statistics, so a pruner can be built")
     }
 
     fn batch(schema: &SchemaRef) -> RecordBatch {

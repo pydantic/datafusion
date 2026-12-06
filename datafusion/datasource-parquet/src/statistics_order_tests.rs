@@ -4,6 +4,7 @@
 
 //! Regression tests for interpreting Parquet byte-array statistics orders.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -247,14 +248,18 @@ impl TestFile {
         physical: &Arc<dyn PhysicalExpr>,
         plan: ParquetAccessPlan,
     ) -> ParquetAccessPlan {
-        PagePruningAccessPlanFilter::new(physical, Arc::clone(&self.schema))
-            .prune_plan_with_page_index(
-                plan,
-                &self.schema,
-                self.metadata.file_metadata().schema_descr(),
-                &self.metadata,
-                &metrics(),
-            )
+        PagePruningAccessPlanFilter::new(
+            physical,
+            Arc::clone(&self.schema),
+            &crate::test_util::test_ctx(),
+        )
+        .prune_plan_with_page_index(
+            plan,
+            &self.schema,
+            self.metadata.file_metadata().schema_descr(),
+            &self.metadata,
+            &metrics(),
+        )
     }
 
     fn matching_rows(
@@ -279,7 +284,7 @@ impl TestFile {
             .map(|batch| {
                 let batch = batch.unwrap();
                 let matches = physical
-                    .evaluate(&batch)
+                    .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
                     .unwrap()
                     .into_array(batch.num_rows())
                     .unwrap();
@@ -356,7 +361,9 @@ fn byte_array_order_preserves_matching_rows_at_every_pruning_level() {
             Count::new(),
             Count::new(),
             MAX_IN_LIST_SIZE,
-        );
+            crate::test_util::test_ctx(),
+        )
+        .unwrap();
         assert!(!runtime_pruner.should_prune(&[0]), "order={order:?}");
         assert!(runtime_pruner.should_prune(&[1]), "all-null row group");
     }
@@ -396,6 +403,7 @@ fn large_string_in_list_preserves_rows_with_untrusted_page_order() {
             &physical,
             &file.schema,
             max_in_list_size,
+            &crate::test_util::test_ctx(),
         );
         assert_eq!(page_filter.filter_number(), 1);
         let all = ParquetAccessPlan::new_all(file.metadata.num_row_groups());
@@ -661,15 +669,18 @@ fn fixed_byte_array_and_uuid_orders_guard_bounds_but_not_null_counts() {
                     &metrics(),
                 );
                 assert_eq!(row_groups.build().should_scan(0), !trusted || deprecated);
-                let pages =
-                    PagePruningAccessPlanFilter::new(&physical, Arc::clone(&schema))
-                        .prune_plan_with_page_index(
-                            ParquetAccessPlan::new_all(1),
-                            &schema,
-                            metadata.file_metadata().schema_descr(),
-                            &metadata,
-                            &metrics(),
-                        );
+                let pages = PagePruningAccessPlanFilter::new(
+                    &physical,
+                    Arc::clone(&schema),
+                    &crate::test_util::test_ctx(),
+                )
+                .prune_plan_with_page_index(
+                    ParquetAccessPlan::new_all(1),
+                    &schema,
+                    metadata.file_metadata().schema_descr(),
+                    &metadata,
+                    &metrics(),
+                );
                 // Modern page indexes are independent of legacy row-group
                 // bounds, but still need a recognized footer order.
                 assert_eq!(pages.should_scan(0), !trusted);
@@ -817,13 +828,17 @@ fn undefined_logical_byte_array_order_is_not_a_bound() {
         &metrics(),
     );
     assert!(row_groups.build().should_scan(0));
-    let pages = PagePruningAccessPlanFilter::new(&physical, Arc::clone(&schema))
-        .prune_plan_with_page_index(
-            ParquetAccessPlan::new_all(1),
-            &schema,
-            metadata.file_metadata().schema_descr(),
-            &metadata,
-            &metrics(),
-        );
+    let pages = PagePruningAccessPlanFilter::new(
+        &physical,
+        Arc::clone(&schema),
+        &crate::test_util::test_ctx(),
+    )
+    .prune_plan_with_page_index(
+        ParquetAccessPlan::new_all(1),
+        &schema,
+        metadata.file_metadata().schema_descr(),
+        &metadata,
+        &metrics(),
+    );
     assert!(pages.should_scan(0));
 }

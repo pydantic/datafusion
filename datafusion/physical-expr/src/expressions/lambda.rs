@@ -4,6 +4,7 @@
 
 //! Physical lambda expression: [`LambdaExpr`]
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -256,7 +257,11 @@ impl PhysicalExpr for LambdaExpr {
         Ok(true)
     }
 
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         internal_err!("LambdaExpr::evaluate() should not be called")
     }
 
@@ -359,6 +364,7 @@ mod tests {
         array::RecordBatch,
         datatypes::{DataType, Field, Schema},
     };
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
     use std::sync::Arc;
 
     use super::LambdaExpr;
@@ -367,7 +373,11 @@ mod tests {
     fn test_lambda_evaluate() {
         let lambda = lambda(["a"], Arc::new(NoOp::new())).unwrap();
         let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
-        assert!(lambda.evaluate(&batch).is_err());
+        assert!(
+            lambda
+                .evaluate(&batch, &EvaluateCtx::for_run(Arc::default()))
+                .is_err()
+        );
     }
 
     #[test]

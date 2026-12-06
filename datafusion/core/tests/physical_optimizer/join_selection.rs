@@ -24,7 +24,7 @@ use datafusion_expr::Operator;
 use datafusion_physical_expr::PhysicalExprRef;
 use datafusion_physical_expr::expressions::col;
 use datafusion_physical_expr::expressions::{
-    BinaryExpr, Column, DynamicFilterPhysicalExpr, NegativeExpr, lit,
+    BinaryExpr, Column, DynamicFilterPhysicalExpr, NegativeExpr,
 };
 use datafusion_physical_expr::intervals::utils::check_support;
 use datafusion_physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
@@ -1972,10 +1972,8 @@ async fn test_join_selection_skips_hash_join_with_dynamic_filter(
             as PhysicalExprRef,
     )];
 
-    let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-        vec![Arc::clone(&on[0].1)],
-        lit(true),
-    ));
+    let dynamic_filter =
+        Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&on[0].1)]));
 
     #[expect(deprecated)]
     let join = Arc::new(
@@ -2038,10 +2036,8 @@ async fn test_join_selection_skips_unbounded_hash_join_with_dynamic_filter() -> 
         col("b", &right_exec.schema())?,
     )];
 
-    let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-        vec![Arc::clone(&on[0].1)],
-        lit(true),
-    ));
+    let dynamic_filter =
+        Arc::new(DynamicFilterPhysicalExpr::new(vec![Arc::clone(&on[0].1)]));
 
     #[expect(deprecated)]
     let join = Arc::new(

@@ -62,6 +62,7 @@ pub use physical_expr::{
     physical_exprs_equal,
 };
 
+pub use datafusion_physical_expr_common::evaluate_ctx::{EvaluateCtx, RunState};
 pub use datafusion_physical_expr_common::physical_expr::{PhysicalExpr, PhysicalExprRef};
 pub use datafusion_physical_expr_common::sort_expr::{
     LexOrdering, LexRequirement, OrderingRequirements, PhysicalSortExpr,

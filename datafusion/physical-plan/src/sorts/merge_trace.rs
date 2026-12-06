@@ -167,6 +167,11 @@ async fn trace_merge(inputs: &[&[&[i32]]], round_robin_tie_breaker: bool) -> Str
         [PhysicalSortExpr::new_default(col("key", &schema).unwrap())].into();
 
     let mut merged = StreamingMergeBuilder::new()
+        .with_evaluate_ctx(
+            datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx::for_run(
+                Arc::default(),
+            ),
+        )
         .with_streams(streams)
         .with_schema(Arc::clone(&schema))
         .with_expressions(&ordering)

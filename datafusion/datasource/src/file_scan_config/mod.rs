@@ -763,6 +763,9 @@ impl DataSource for FileScanConfig {
         let source = source
             .with_memory_pool(context.memory_pool())
             .unwrap_or(source);
+        let source = source
+            .with_evaluate_ctx(&context.evaluate_ctx())
+            .unwrap_or(source);
 
         let morselizer = source.create_morselizer(object_store, self, partition)?;
 

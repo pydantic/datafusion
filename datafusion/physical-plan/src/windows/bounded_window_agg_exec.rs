@@ -7,6 +7,7 @@
 //! the input data seen so far), which makes it appropriate when processing
 //! infinite inputs.
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::{Ordering, min};
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -275,7 +276,11 @@ impl BoundedWindowAggExec {
 
     /// Initializes the appropriate [`PartitionSearcher`] implementation from
     /// the state.
-    fn get_search_algo(&self, batch_size: usize) -> Result<Box<dyn PartitionSearcher>> {
+    fn get_search_algo(
+        &self,
+        batch_size: usize,
+        eval_ctx: &EvaluateCtx,
+    ) -> Result<Box<dyn PartitionSearcher>> {
         let partition_by_sort_keys = self.partition_by_sort_keys()?;
         let ordered_partition_by_indices = self.ordered_partition_by_indices.clone();
         let input_schema = self.input().schema();
@@ -297,10 +302,12 @@ impl BoundedWindowAggExec {
                         && self.window_expr.iter().all(can_evaluate_complete),
                     complete_out: vec![],
                     batch_size,
+                    eval_ctx: eval_ctx.clone(),
                 })
             }
             InputOrderMode::Linear | InputOrderMode::PartiallySorted(_) => Box::new(
-                LinearSearch::new(ordered_partition_by_indices, input_schema),
+                LinearSearch::new(ordered_partition_by_indices, input_schema)
+                    .with_evaluate_ctx(eval_ctx.clone()),
             ),
         })
     }
@@ -517,8 +524,9 @@ impl ExecutionPlan for BoundedWindowAggExec {
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         let batch_size = context.session_config().batch_size();
+        let eval_ctx = context.evaluate_ctx();
         let input = self.input.execute(partition, context)?;
-        let search_mode = self.get_search_algo(batch_size)?;
+        let search_mode = self.get_search_algo(batch_size, &eval_ctx)?;
         let baseline_metrics = BaselineMetrics::new(&self.metrics, partition);
         let stream = Box::pin(BoundedWindowAggStream::new(
             Arc::clone(&self.schema),
@@ -528,6 +536,7 @@ impl ExecutionPlan for BoundedWindowAggExec {
             search_mode,
             partition,
             self.state_observer.clone(),
+            eval_ctx,
         )?);
         // Rows that become final together are emitted as one batch, so split
         // them to respect `batch_size`.
@@ -766,6 +775,7 @@ pub struct LinearSearch {
     /// corresponding partition.
     row_map_out: HashTable<(u64, usize, usize)>,
     input_schema: SchemaRef,
+    eval_ctx: EvaluateCtx,
 }
 
 impl PartitionSearcher for LinearSearch {
@@ -861,8 +871,11 @@ impl PartitionSearcher for LinearSearch {
         record_batch: &RecordBatch,
         window_expr: &[Arc<dyn WindowExpr>],
     ) -> Result<Vec<(PartitionKey, RecordBatch)>> {
-        let partition_bys =
-            evaluate_partition_by_column_values(record_batch, window_expr)?;
+        let partition_bys = evaluate_partition_by_column_values(
+            record_batch,
+            window_expr,
+            &self.eval_ctx,
+        )?;
         // NOTE: In Linear or PartiallySorted modes, we are sure that
         //       `partition_bys` are not empty.
         let (mut keys, permutation, bounds) =
@@ -935,7 +948,13 @@ impl LinearSearch {
             row_map_batch: HashTable::with_capacity(256),
             row_map_out: HashTable::with_capacity(256),
             input_schema,
+            eval_ctx: EvaluateCtx::planning().clone(),
         }
+    }
+
+    fn with_evaluate_ctx(mut self, eval_ctx: EvaluateCtx) -> Self {
+        self.eval_ctx = eval_ctx;
+        self
     }
 
     /// Splits the rows of `batch` by partition, according to the PARTITION BY
@@ -1011,8 +1030,11 @@ impl LinearSearch {
         window_agg_states: &[PartitionWindowAggStates],
         window_expr: &[Arc<dyn WindowExpr>],
     ) -> Result<Vec<(PartitionKey, Vec<u32>)>> {
-        let partition_by_columns =
-            evaluate_partition_by_column_values(input_buffer, window_expr)?;
+        let partition_by_columns = evaluate_partition_by_column_values(
+            input_buffer,
+            window_expr,
+            &self.eval_ctx,
+        )?;
         // Reset the row_map state:
         self.row_map_out.clear();
         let mut partition_indices: Vec<(PartitionKey, Vec<u32>)> = vec![];
@@ -1083,6 +1105,7 @@ pub struct SortedSearch {
     /// The most rows of complete partitions evaluated in one call, in case an
     /// input batch is larger
     batch_size: usize,
+    eval_ctx: EvaluateCtx,
 }
 
 impl PartitionSearcher for SortedSearch {
@@ -1130,7 +1153,7 @@ impl PartitionSearcher for SortedSearch {
         let partition_columns = self
             .partition_by_sort_keys
             .iter()
-            .map(|elem| elem.evaluate_to_sort_column(record_batch))
+            .map(|elem| elem.evaluate_to_sort_column(record_batch, &self.eval_ctx))
             .collect::<Result<Vec<_>>>()?;
         // Reorder `partition_columns` such that its ordering matches input ordering.
         let partition_columns_ordered =
@@ -1156,6 +1179,7 @@ impl PartitionSearcher for SortedSearch {
                 record_batch,
                 &partition_points[complete.clone()],
                 self.batch_size,
+                &self.eval_ctx,
             )?;
             partition_points.drain(complete);
         }
@@ -1238,11 +1262,12 @@ impl SortedSearch {
 fn evaluate_partition_by_column_values(
     record_batch: &RecordBatch,
     window_expr: &[Arc<dyn WindowExpr>],
+    eval_ctx: &EvaluateCtx,
 ) -> Result<Vec<ArrayRef>> {
     window_expr[0]
         .partition_by()
         .iter()
-        .map(|item| match item.evaluate(record_batch)? {
+        .map(|item| match item.evaluate(record_batch, eval_ctx)? {
             ColumnarValue::Array(array) => Ok(array),
             ColumnarValue::Scalar(scalar) => {
                 scalar.to_array_of_size(record_batch.num_rows())
@@ -1297,6 +1322,7 @@ pub struct BoundedWindowAggStream {
     /// finalized per-window-expression state for every partition key that is
     /// about to be dropped.
     state_observer: Option<Arc<dyn WindowStateObserver>>,
+    eval_ctx: EvaluateCtx,
 }
 
 impl BoundedWindowAggStream {
@@ -1366,6 +1392,7 @@ impl Stream for BoundedWindowAggStream {
 }
 
 impl BoundedWindowAggStream {
+    #[expect(clippy::too_many_arguments)]
     /// Create a new BoundedWindowAggStream
     fn new(
         schema: SchemaRef,
@@ -1375,6 +1402,7 @@ impl BoundedWindowAggStream {
         search_mode: Box<dyn PartitionSearcher>,
         partition_idx: usize,
         state_observer: Option<Arc<dyn WindowStateObserver>>,
+        eval_ctx: EvaluateCtx,
     ) -> Result<Self> {
         let state = window_expr.iter().map(|_| IndexMap::default()).collect();
         let empty_batch = RecordBatch::new_empty(Arc::clone(&schema));
@@ -1391,13 +1419,15 @@ impl BoundedWindowAggStream {
             most_recent_row: None,
             partition_idx,
             state_observer,
+            eval_ctx,
         })
     }
 
     fn compute_aggregates(&mut self) -> Result<Option<RecordBatch>> {
         // calculate window cols
         let eval_ctx = WindowEvalContext::default()
-            .with_most_recent_row(self.most_recent_row.as_ref());
+            .with_most_recent_row(self.most_recent_row.as_ref())
+            .with_evaluate_ctx(&self.eval_ctx);
         for (cur_window_expr, state) in
             self.window_expr.iter().zip(&mut self.window_agg_states)
         {

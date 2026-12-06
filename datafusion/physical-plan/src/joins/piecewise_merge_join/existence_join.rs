@@ -73,6 +73,7 @@
 //!
 //! [`PiecewiseMergeJoinExec`]: super::PiecewiseMergeJoinExec
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -120,6 +121,7 @@ pub(super) struct ExistencePWMJStream {
     /// Physical expression evaluated on the streamed side. The buffered side's
     /// equivalent is already evaluated when the buffered side is collected.
     on_streamed: PhysicalExprRef,
+    eval_ctx: EvaluateCtx,
     /// `LeftSemi`, `LeftAnti`, or `LeftMark`
     join_type: JoinType,
     /// Comparison operator
@@ -148,6 +150,7 @@ impl ExistencePWMJStream {
         sort_option: SortOptions,
         join_metrics: BuildProbeJoinMetrics,
         batch_size: usize,
+        eval_ctx: EvaluateCtx,
     ) -> Self {
         Self {
             output_batches: Box::new(BatchCoalescer::new(
@@ -156,6 +159,7 @@ impl ExistencePWMJStream {
             )),
             schema,
             on_streamed,
+            eval_ctx,
             join_type,
             operator,
             streamed,
@@ -233,7 +237,7 @@ impl ExistencePWMJStream {
             Some(Ok(batch)) => {
                 let stream_values: ArrayRef = self
                     .on_streamed
-                    .evaluate(&batch)?
+                    .evaluate(&batch, &self.eval_ctx)?
                     .into_array(batch.num_rows())?;
 
                 self.join_metrics.input_batches.add(1);

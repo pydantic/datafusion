@@ -4,6 +4,7 @@
 
 //! [`MemTable`] for querying `Vec<RecordBatch>` by DataFusion.
 
+use datafusion_physical_expr::EvaluateCtx;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::future::ready;
@@ -448,11 +449,12 @@ fn create_predicates(
 fn evaluate_predicates(
     predicates: &[Arc<dyn PhysicalExpr>],
     batch: &RecordBatch,
+    eval_ctx: &EvaluateCtx,
 ) -> Result<Option<BooleanArray>> {
     let mut combined_mask: Option<BooleanArray> = None;
 
     for predicate in predicates {
-        let result = predicate.evaluate(batch)?;
+        let result = predicate.evaluate(batch, eval_ctx)?;
         let array = result.into_array(batch.num_rows())?;
         let bool_array = array
             .as_any()
@@ -603,7 +605,7 @@ impl ExecutionPlan for MemDeleteExec {
     fn execute(
         &self,
         partition: usize,
-        _context: Arc<TaskContext>,
+        context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         if partition != 0 {
             return internal_err!(
@@ -615,10 +617,11 @@ impl ExecutionPlan for MemDeleteExec {
         let sort_order = Arc::clone(&self.sort_order);
         let predicates = self.predicates.clone();
         let schema = self.schema();
+        let eval_ctx = context.evaluate_ctx();
 
         let stream = futures::stream::once(async move {
             let rows_affected =
-                delete_rows(&partitions, &sort_order, &predicates).await?;
+                delete_rows(&partitions, &sort_order, &predicates, &eval_ctx).await?;
             count_batch(schema, rows_affected)
         });
 
@@ -641,6 +644,7 @@ async fn delete_rows(
     partitions: &[PartitionData],
     sort_order: &Mutex<Vec<Vec<SortExpr>>>,
     predicates: &[Arc<dyn PhysicalExpr>],
+    eval_ctx: &EvaluateCtx,
 ) -> Result<u64> {
     // The surviving rows hold no known order.
     *sort_order.lock() = vec![];
@@ -656,25 +660,25 @@ async fn delete_rows(
                 continue;
             }
 
-            let (delete_count, keep_mask) = match evaluate_predicates(predicates, batch)?
-            {
-                Some(mask) => {
-                    // Count the rows the mask selects, which are the rows to delete.
-                    let count = mask.iter().filter(|v| v == &Some(true)).count();
-                    // Keep the rows for which the predicate is false or NULL,
-                    // which follows SQL three-valued logic.
-                    let keep: BooleanArray =
-                        mask.iter().map(|v| Some(v != Some(true))).collect();
-                    (count, keep)
-                }
-                None => {
-                    // No `WHERE` clause deletes every row.
-                    (
-                        batch.num_rows(),
-                        BooleanArray::from(vec![false; batch.num_rows()]),
-                    )
-                }
-            };
+            let (delete_count, keep_mask) =
+                match evaluate_predicates(predicates, batch, eval_ctx)? {
+                    Some(mask) => {
+                        // Count the rows the mask selects, which are the rows to delete.
+                        let count = mask.iter().filter(|v| v == &Some(true)).count();
+                        // Keep the rows for which the predicate is false or NULL,
+                        // which follows SQL three-valued logic.
+                        let keep: BooleanArray =
+                            mask.iter().map(|v| Some(v != Some(true))).collect();
+                        (count, keep)
+                    }
+                    None => {
+                        // No `WHERE` clause deletes every row.
+                        (
+                            batch.num_rows(),
+                            BooleanArray::from(vec![false; batch.num_rows()]),
+                        )
+                    }
+                };
 
             total_deleted += delete_count as u64;
 
@@ -809,7 +813,7 @@ impl ExecutionPlan for MemUpdateExec {
     fn execute(
         &self,
         partition: usize,
-        _context: Arc<TaskContext>,
+        context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         if partition != 0 {
             return internal_err!(
@@ -823,6 +827,7 @@ impl ExecutionPlan for MemUpdateExec {
         let set_exprs = self.set_exprs.clone();
         let predicates = self.predicates.clone();
         let schema = self.schema();
+        let eval_ctx = context.evaluate_ctx();
 
         let stream = futures::stream::once(async move {
             let rows_affected = update_rows(
@@ -831,6 +836,7 @@ impl ExecutionPlan for MemUpdateExec {
                 &table_schema,
                 &set_exprs,
                 &predicates,
+                &eval_ctx,
             )
             .await?;
             count_batch(schema, rows_affected)
@@ -863,6 +869,7 @@ async fn update_rows(
     table_schema: &SchemaRef,
     set_exprs: &[Option<Arc<dyn PhysicalExpr>>],
     predicates: &[Arc<dyn PhysicalExpr>],
+    eval_ctx: &EvaluateCtx,
 ) -> Result<u64> {
     // The new values hold no known order.
     *sort_order.lock() = vec![];
@@ -879,7 +886,7 @@ async fn update_rows(
             }
 
             let (update_count, update_mask) =
-                match evaluate_predicates(predicates, batch)? {
+                match evaluate_predicates(predicates, batch, eval_ctx)? {
                     Some(mask) => {
                         // Count the rows the mask selects, which are the rows to update.
                         let count = mask.iter().filter(|v| v == &Some(true)).count();
@@ -922,7 +929,7 @@ async fn update_rows(
                         // the rows the statement does not touch. It returns NULL
                         // for the other rows, and `zip` puts the originals back.
                         let new_values =
-                            set_expr.evaluate_selection(batch, &update_mask)?;
+                            set_expr.evaluate_selection(batch, &update_mask, eval_ctx)?;
                         let new_array = new_values.into_array(batch.num_rows())?;
 
                         // Convert to &dyn Array, which implements Datum

@@ -20,6 +20,7 @@ use datafusion_common::ScalarValue;
 use datafusion_common::pruning::PruningStatistics;
 use datafusion_physical_expr::expressions::Column;
 use datafusion_physical_expr::{PhysicalExpr, split_conjunction};
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_pruning::{MAX_IN_LIST_SIZE, PruningPredicate, PruningPredicateBuilder};
 
 use log::{debug, trace};
@@ -135,8 +136,14 @@ impl PagePruningAccessPlanFilter {
     /// Create a new [`PagePruningAccessPlanFilter`] from a physical
     /// expression, using the default `IN (...)` pruning limit.
     #[expect(clippy::needless_pass_by_value)]
-    pub fn new(expr: &Arc<dyn PhysicalExpr>, schema: SchemaRef) -> Self {
-        Self::new_with_max_in_list_size(expr, &schema, MAX_IN_LIST_SIZE)
+    ///
+    /// `ctx` selects the run whose dynamic filter values the filter captures.
+    pub fn new(
+        expr: &Arc<dyn PhysicalExpr>,
+        schema: SchemaRef,
+        ctx: &EvaluateCtx,
+    ) -> Self {
+        Self::new_with_max_in_list_size(expr, &schema, MAX_IN_LIST_SIZE, ctx)
     }
 
     /// Create a page filter using the same `IN (...)` limit as row-group pruning.
@@ -144,6 +151,7 @@ impl PagePruningAccessPlanFilter {
         expr: &Arc<dyn PhysicalExpr>,
         schema: &SchemaRef,
         max_in_list_size: usize,
+        ctx: &EvaluateCtx,
     ) -> Self {
         let mut predicates = vec![];
         let mut all_predicates_supported = true;
@@ -154,6 +162,7 @@ impl PagePruningAccessPlanFilter {
             let pp = match PruningPredicateBuilder::new()
                 .with_file_schema(Arc::clone(schema))
                 .with_max_in_list_size(max_in_list_size)
+                .with_evaluate_ctx(ctx)
                 .try_build(Arc::clone(predicate))
             {
                 Ok(pp) => pp,
@@ -979,7 +988,11 @@ mod tests {
                 Operator::And,
                 Arc::new(BinaryExpr::new(column, Operator::Lt, lit(20i32))),
             ));
-            let filter = PagePruningAccessPlanFilter::new(&expr, Arc::clone(&schema));
+            let filter = PagePruningAccessPlanFilter::new(
+                &expr,
+                Arc::clone(&schema),
+                &crate::test_util::test_ctx(),
+            );
             let mut plan = ParquetAccessPlan::new_all(3);
             plan.scan_selection(
                 0,

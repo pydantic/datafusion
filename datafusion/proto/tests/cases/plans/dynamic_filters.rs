@@ -26,6 +26,8 @@ use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_plan::aggregates::{
     AggregateExec, AggregateMode, PhysicalGroupBy,
 };
+
+use datafusion::physical_plan::collect;
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::expressions::{
     BinaryExpr, Column, DynamicFilterPhysicalExpr, PhysicalSortExpr, lit,
@@ -38,13 +40,14 @@ use datafusion::physical_plan::{
     ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, PhysicalExpr,
     PlanProperties, ReplaceChildrenOptions, SendableRecordBatchStream, displayable,
 };
-use datafusion::prelude::SessionContext;
+use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_common::config::{ConfigOptions, TableParquetOptions};
-use datafusion_common::tree_node::TreeNodeRecursion;
+use datafusion_common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion_common::{NullEquality, Result, internal_datafusion_err, internal_err};
 use datafusion_datasource::file::FileSource;
 use datafusion_expr::ColumnarValue;
 use datafusion_physical_expr::utils::reassign_expr_columns;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::proto_decode::PhysicalExprDecodeCtx;
 use datafusion_physical_expr_common::physical_expr::proto_encode::PhysicalExprEncodeCtx;
 use datafusion_proto::bytes::{
@@ -57,6 +60,7 @@ use datafusion_proto::physical_plan::{
     PhysicalProtoConverterExtension,
 };
 use datafusion_proto::protobuf::PhysicalExprNode;
+use datafusion_proto::protobuf::physical_expr_node::ExprType;
 use prost::Message;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
@@ -64,10 +68,9 @@ use std::vec;
 
 /// Create a [`DynamicFilterPhysicalExpr`] with child column expression "a" @ index 0.
 fn make_dynamic_filter() -> Arc<dyn PhysicalExpr> {
-    Arc::new(DynamicFilterPhysicalExpr::new(
-        vec![Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>],
-        lit(true),
-    )) as Arc<dyn PhysicalExpr>
+    Arc::new(DynamicFilterPhysicalExpr::new(vec![
+        Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>,
+    ])) as Arc<dyn PhysicalExpr>
 }
 
 /// Update a [`DynamicFilterPhysicalExpr`]'s children to support child schema "b" @ 0, "a" @ 1.
@@ -226,23 +229,33 @@ fn assert_dynamic_filter_update_is_visible(
         .downcast_ref::<DynamicFilterPhysicalExpr>()
         .expect("Expected dynamic filter");
 
-    // Sanity check that the filters have the same generation.
-    let original_generation = left_filter.snapshot_generation();
-    assert_eq!(original_generation, right_filter.snapshot_generation(),);
+    // Both copies share the expression id, so they share the slot of a run.
+    let run = TaskContext::default().evaluate_ctx();
+    let original_generation = left_filter.snapshot_generation(&run);
+    assert_eq!(original_generation, right_filter.snapshot_generation(&run));
 
-    left_filter.update(lit(123_i64))?;
+    left_filter.update(&run, lit(123_i64))?;
 
     // Assert that both generations updated.
-    assert_eq!(original_generation + 1, right_filter.snapshot_generation(),);
     assert_eq!(
-        left_filter.snapshot_generation(),
-        right_filter.snapshot_generation(),
+        original_generation + 1,
+        right_filter.snapshot_generation(&run)
+    );
+    assert_eq!(
+        left_filter.snapshot_generation(&run),
+        right_filter.snapshot_generation(&run),
     );
 
     // Ensure both filters have the updated expr.
     let expected_current = r#"Literal { value: Int64(123), field: Field { name: "lit", data_type: Int64 } }"#;
-    assert_eq!(expected_current, format!("{:?}", left_filter.current()?));
-    assert_eq!(expected_current, format!("{:?}", right_filter.current()?));
+    assert_eq!(
+        expected_current,
+        format!("{:?}", left_filter.current(&run)?)
+    );
+    assert_eq!(
+        expected_current,
+        format!("{:?}", right_filter.current(&run)?)
+    );
 
     Ok(())
 }
@@ -355,6 +368,106 @@ fn test_dynamic_filter_expression_id_is_stable_between_serializations() -> Resul
         "Expected the same dynamic filter expression id across serializations"
     );
 
+    Ok(())
+}
+
+/// The proto node holds only the descriptor of a dynamic filter. A value that
+/// a run published does not travel with the plan: a decoded filter reads the
+/// slot of its `expression_id` in the run that evaluates it.
+#[test]
+fn test_dynamic_filter_serializes_only_the_descriptor() -> Result<()> {
+    let filter_expr = make_dynamic_filter();
+    let filter = filter_expr
+        .downcast_ref::<DynamicFilterPhysicalExpr>()
+        .expect("Expected dynamic filter");
+    let run = TaskContext::default().evaluate_ctx();
+    filter.update(&run, lit(false))?;
+
+    let codec = DefaultPhysicalExtensionCodec {};
+    let converter = DeduplicatingProtoConverter {};
+    let proto = converter.physical_expr_to_proto(&filter_expr, &codec)?;
+    let Some(ExprType::DynamicFilter(node)) = &proto.expr_type else {
+        panic!("Expected a DynamicFilter node, got {proto:?}");
+    };
+    assert_eq!(node.children.len(), 1);
+    assert!(node.remapped_children.is_empty());
+    assert_eq!(proto.expr_id, filter_expr.expression_id());
+
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
+    let task_ctx = SessionContext::new().task_ctx();
+    let decode_ctx = PhysicalPlanDecodeContext::new(task_ctx.as_ref(), &codec);
+    let decoded = converter.proto_to_physical_expr(&proto, &schema, &decode_ctx)?;
+    assert_eq!(decoded.expression_id(), filter_expr.expression_id());
+    let decoded = decoded
+        .downcast_ref::<DynamicFilterPhysicalExpr>()
+        .expect("Expected dynamic filter");
+
+    // A fresh run has no value, so the decoded filter is `true`.
+    let fresh = TaskContext::default().evaluate_ctx();
+    assert_eq!(decoded.current(&fresh)?.to_string(), "true");
+    // The run that published the value shares the slot by `expression_id`.
+    assert_eq!(decoded.current(&run)?.to_string(), "false");
+    Ok(())
+}
+
+/// A hash join plan with a dynamic filter still prunes after a proto round
+/// trip: the deserialized plan publishes the filter in its own run, and the
+/// probe scan reads only the matching rows.
+#[tokio::test]
+async fn test_deserialized_dynamic_filter_plan_prunes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = SessionConfig::new()
+        .with_target_partitions(2)
+        .set_bool("datafusion.execution.parquet.pushdown_filters", true);
+    let ctx = SessionContext::new_with_config(config);
+    let small = dir.path().join("small.parquet");
+    let big = dir.path().join("big.parquet");
+    for sql in [
+        format!(
+            "COPY (SELECT CAST(value AS INT) AS k FROM generate_series(1, 3)) \
+             TO '{}' STORED AS PARQUET",
+            small.display()
+        ),
+        format!(
+            "COPY (SELECT CAST(value AS INT) AS k FROM generate_series(1, 1000)) \
+             TO '{}' STORED AS PARQUET",
+            big.display()
+        ),
+    ] {
+        ctx.sql(&sql).await?.collect().await?;
+    }
+    ctx.register_parquet("small", small.to_str().unwrap(), Default::default())
+        .await?;
+    ctx.register_parquet("big", big.to_str().unwrap(), Default::default())
+        .await?;
+    let plan = ctx
+        .sql("SELECT big.k FROM small JOIN big ON small.k = big.k")
+        .await?
+        .create_physical_plan()
+        .await?;
+
+    let codec = DefaultPhysicalExtensionCodec {};
+    let converter = DeduplicatingProtoConverter {};
+    let deserialized = roundtrip_test_and_return(plan, &ctx, &codec, &converter)?;
+    let batches = collect(Arc::clone(&deserialized), ctx.task_ctx()).await?;
+    let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(rows, 3);
+
+    // The probe scan's row filter kept only the 3 matching rows of 1000.
+    let mut probe_rows = None;
+    deserialized.apply(|node| {
+        if let Some(scan) = node.downcast_ref::<DataSourceExec>()
+            && scan
+                .data_source()
+                .downcast_ref::<FileScanConfig>()
+                .and_then(|config| config.file_source().filter())
+                .is_some()
+        {
+            probe_rows = node.metrics().and_then(|m| m.output_rows());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    assert_eq!(probe_rows, Some(3));
     Ok(())
 }
 
@@ -872,10 +985,10 @@ fn test_custom_node_with_dynamic_filter_dedup_roundtrip() -> Result<()> {
     //
     // The same dynamic filter expression is saved in both the FilterExec and CustomExecWithExprs.
     let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
-    let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-        vec![Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>],
-        lit(true),
-    ));
+    let dynamic_filter =
+        Arc::new(DynamicFilterPhysicalExpr::new(vec![
+            Arc::new(Column::new("a", 0)) as Arc<dyn PhysicalExpr>,
+        ]));
     let dynamic_filter_expr: Arc<dyn PhysicalExpr> = dynamic_filter;
 
     let empty = Arc::new(EmptyExec::new(Arc::clone(&schema)));
@@ -967,7 +1080,11 @@ impl PhysicalExpr for WrapperExpr {
     fn nullable(&self, input_schema: &Schema) -> Result<bool> {
         self.inner.nullable(input_schema)
     }
-    fn evaluate(&self, _batch: &RecordBatch) -> Result<ColumnarValue> {
+    fn evaluate(
+        &self,
+        _batch: &RecordBatch,
+        _ctx: &EvaluateCtx,
+    ) -> Result<ColumnarValue> {
         internal_err!("WrapperExpr is not executable in this test")
     }
     fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {
@@ -1138,8 +1255,7 @@ async fn test_dynamic_filter_roundtrip_after_execution_and_reset() -> Result<()>
         "SELECT min(id), max(id) FROM big WHERE id % 2 = 0",
     ] {
         let plan = ctx.sql(sql).await?.create_physical_plan().await?;
-        let expected =
-            datafusion::physical_plan::collect(Arc::clone(&plan), ctx.task_ctx()).await?;
+        let expected = collect(Arc::clone(&plan), ctx.task_ctx()).await?;
         let display = displayable(plan.as_ref()).indent(true).to_string();
         assert!(display.contains("DynamicFilter ["), "{sql}: {display}");
 
@@ -1147,7 +1263,7 @@ async fn test_dynamic_filter_roundtrip_after_execution_and_reset() -> Result<()>
         let bytes = datafusion_proto::bytes::physical_plan_to_bytes(plan)?;
         let decoded =
             datafusion_proto::bytes::physical_plan_from_bytes(&bytes, &ctx.task_ctx())?;
-        let actual = datafusion::physical_plan::collect(decoded, ctx.task_ctx()).await?;
+        let actual = collect(decoded, ctx.task_ctx()).await?;
         assert_eq!(
             pretty_format_batches(&actual)?.to_string(),
             pretty_format_batches(&expected)?.to_string(),

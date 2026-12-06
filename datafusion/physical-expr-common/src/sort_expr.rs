@@ -11,6 +11,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::vec::IntoIter;
 
+use crate::evaluate_ctx::EvaluateCtx;
 use crate::physical_expr::{PhysicalExpr, fmt_sql};
 
 use arrow::compute::kernels::sort::{SortColumn, SortOptions};
@@ -42,7 +43,7 @@ use indexmap::IndexSet;
 /// # impl PhysicalExpr for MyPhysicalExpr {
 /// #  fn data_type(&self, input_schema: &Schema) -> Result<DataType> {todo!()}
 /// #  fn nullable(&self, input_schema: &Schema) -> Result<bool> {todo!() }
-/// #  fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {todo!() }
+/// #  fn evaluate(&self, batch: &RecordBatch, _ctx: &datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx) -> Result<ColumnarValue> {todo!() }
 /// #  fn return_field(&self, input_schema: &Schema) -> Result<FieldRef> { unimplemented!() }
 /// #  fn children(&self) -> Vec<&Arc<dyn PhysicalExpr>> {todo!()}
 /// #  fn with_new_children(self: Arc<Self>, children: Vec<Arc<dyn PhysicalExpr>>) -> Result<Arc<dyn PhysicalExpr>> {todo!()}
@@ -127,8 +128,12 @@ impl PhysicalSortExpr {
 
     /// Evaluates the sort expression into a `SortColumn` that can be passed
     /// into the arrow sort kernel.
-    pub fn evaluate_to_sort_column(&self, batch: &RecordBatch) -> Result<SortColumn> {
-        let array_to_sort = match self.expr.evaluate(batch)? {
+    pub fn evaluate_to_sort_column(
+        &self,
+        batch: &RecordBatch,
+        ctx: &EvaluateCtx,
+    ) -> Result<SortColumn> {
+        let array_to_sort = match self.expr.evaluate(batch, ctx)? {
             ColumnarValue::Array(array) => array,
             ColumnarValue::Scalar(scalar) => scalar.to_array_of_size(batch.num_rows())?,
         };

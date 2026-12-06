@@ -4,6 +4,7 @@
 
 //! Helper functions for the table implementation
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -323,7 +324,9 @@ pub fn filter_partitioned_file(
     // Since we're only operating on a single file, our batch and resulting "array" holds only one
     // value indicating if the input file matches the provided filters. A NULL is not a match:
     // a null partition value makes that reachable, as `part = 1` is NULL for a null partition.
-    let matches = expr.evaluate(&batch)?.into_array(1)?;
+    let matches = expr
+        .evaluate(&batch, EvaluateCtx::planning())?
+        .into_array(1)?;
     let matches = matches.as_boolean();
     if matches.is_valid(0) && matches.value(0) {
         return Ok(Some(pf));

@@ -26,6 +26,7 @@ use datafusion_common::{
 };
 use datafusion_expr_common::dyn_eq::{DynEq, DynHash};
 use datafusion_expr_common::signature::Volatility;
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use std::any::Any;
 use std::cmp::Ordering;
@@ -261,6 +262,8 @@ pub struct LambdaArgument {
     /// For example, for `array_transform([2], v -> v + a + b)`,
     /// this will be a `RecordBatch` with two columns, `a` and `b`
     captures: Option<RecordBatch>,
+    /// The context of the enclosing evaluation, passed to [`Self::body`]
+    evaluate_ctx: EvaluateCtx,
 }
 
 impl LambdaArgument {
@@ -306,7 +309,14 @@ impl LambdaArgument {
             body,
             schema,
             captures,
+            evaluate_ctx: EvaluateCtx::planning().clone(),
         }
+    }
+
+    /// Sets the context that [`Self::evaluate`] passes to the lambda body.
+    pub fn with_evaluate_ctx(mut self, evaluate_ctx: EvaluateCtx) -> Self {
+        self.evaluate_ctx = evaluate_ctx;
+        self
     }
 
     /// Evaluate this lambda
@@ -379,7 +389,7 @@ impl LambdaArgument {
             args,
         )?;
 
-        self.body.evaluate(&merged)
+        self.body.evaluate(&merged, &self.evaluate_ctx)
     }
 }
 
@@ -1747,7 +1757,11 @@ mod tests {
     }
 
     impl PhysicalExpr for ColumnAt {
-        fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+        fn evaluate(
+            &self,
+            batch: &RecordBatch,
+            _ctx: &EvaluateCtx,
+        ) -> Result<ColumnarValue> {
             Ok(ColumnarValue::Array(Arc::clone(batch.column(self.0))))
         }
 

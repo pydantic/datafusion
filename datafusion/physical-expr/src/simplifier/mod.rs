@@ -8,6 +8,8 @@ use arrow::datatypes::Schema;
 use datafusion_common::{Result, tree_node::TreeNode};
 use std::sync::Arc;
 
+use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
+
 use crate::{
     PhysicalExpr,
     simplifier::{
@@ -28,12 +30,24 @@ const MAX_LOOP_COUNT: usize = 5;
 /// potentially be unwrapped.
 pub struct PhysicalExprSimplifier<'a> {
     schema: &'a Schema,
+    ctx: &'a EvaluateCtx,
 }
 
 impl<'a> PhysicalExprSimplifier<'a> {
     /// Create a new physical expression simplifier
     pub fn new(schema: &'a Schema) -> Self {
-        Self { schema }
+        Self {
+            schema,
+            ctx: EvaluateCtx::planning(),
+        }
+    }
+
+    /// Folds constant subexpressions with the [`EvaluateCtx`] of a run. A
+    /// run's dynamic filter whose children are all literals folds to its
+    /// value in that run.
+    pub fn with_evaluate_ctx(mut self, ctx: &'a EvaluateCtx) -> Self {
+        self.ctx = ctx;
+        self
     }
 
     /// Simplify a physical expression
@@ -56,7 +70,9 @@ impl<'a> PhysicalExprSimplifier<'a> {
                 let rewritten = not::simplify_not_expr(node, schema)?
                     .transform_data(|node| unwrap_cast_in_comparison(node, schema))?
                     .transform_data(|node| {
-                        const_evaluator::simplify_const_expr_immediate(node, batch)
+                        const_evaluator::simplify_const_expr_immediate(
+                            node, batch, self.ctx,
+                        )
                     })?;
 
                 #[cfg(debug_assertions)]
@@ -93,6 +109,7 @@ mod tests {
     };
     use datafusion_expr_common::columnar_value::ColumnarValue;
     use datafusion_functions::regex::regexp_like;
+    use datafusion_physical_expr_common::evaluate_ctx::EvaluateCtx;
 
     fn test_schema() -> Schema {
         Schema::new(vec![
@@ -712,7 +729,11 @@ mod tests {
             fn nullable(&self, _input_schema: &Schema) -> Result<bool> {
                 Ok(true)
             }
-            fn evaluate(&self, batch: &RecordBatch) -> Result<ColumnarValue> {
+            fn evaluate(
+                &self,
+                batch: &RecordBatch,
+                _ctx: &EvaluateCtx,
+            ) -> Result<ColumnarValue> {
                 // Simulate the broken FFI Column path: when handed a dummy
                 // batch, return whatever scalar happens to materialize. If
                 // the simplifier ever reaches this branch for a leaf node,
