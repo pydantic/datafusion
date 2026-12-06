@@ -76,7 +76,7 @@ pub trait PhysicalExpr: Any + Send + Sync + Display + Debug + DynEq + DynHash {
     ///
     /// `ctx` carries per-execution state, such as the [`RunState`] of the
     /// running query. Implementations with children must pass the same `ctx`
-    /// to them. Callers outside of an execution use [`EvaluateCtx::empty`].
+    /// to them. Callers outside of an execution use [`EvaluateCtx::planning`].
     ///
     /// [`RunState`]: crate::evaluate_ctx::RunState
     fn evaluate(&self, batch: &RecordBatch, ctx: &EvaluateCtx) -> Result<ColumnarValue>;

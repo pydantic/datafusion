@@ -804,7 +804,7 @@ pub struct WindowEvalContext<'a> {
     /// partition receives more data.
     pub most_recent_row: Option<&'a RecordBatch>,
     /// The context for evaluating expressions. `None` means
-    /// [`EvaluateCtx::empty`].
+    /// [`EvaluateCtx::planning`].
     pub evaluate_ctx: Option<&'a EvaluateCtx>,
 }
 

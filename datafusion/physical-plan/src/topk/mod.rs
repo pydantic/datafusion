@@ -141,7 +141,7 @@ pub struct TopK {
 /// # use arrow::datatypes::{DataType, Field, Schema};
 /// # use datafusion_execution::runtime_env::RuntimeEnv;
 /// # use datafusion_physical_expr::{LexOrdering, PhysicalSortExpr};
-/// # use datafusion_physical_plan::expressions::{DynamicFilterPhysicalExpr, col, lit};
+/// # use datafusion_physical_plan::expressions::{DynamicFilterPhysicalExpr, col};
 /// # use datafusion_physical_plan::metrics::ExecutionPlanMetricsSet;
 /// # use parking_lot::RwLock;
 /// use datafusion_physical_plan::{TopK, TopKDynamicFilters};
@@ -150,11 +150,8 @@ pub struct TopK {
 /// let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
 /// let sort_expr = PhysicalSortExpr::new_default(col("a", &schema)?);
 ///
-/// // The dynamic filter starts as `true` and is tightened as the TopK heap fills
-/// let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(
-///     vec![col("a", &schema)?],
-///     lit(true),
-/// ));
+/// // The dynamic filter starts as `lit(true)` and is tightened as the TopK heap fills
+/// let dynamic_filter = Arc::new(DynamicFilterPhysicalExpr::new(vec![col("a", &schema)?]));
 /// let filter = Arc::new(RwLock::new(TopKDynamicFilters::new(dynamic_filter)));
 ///
 /// let topk = TopK::try_new(
